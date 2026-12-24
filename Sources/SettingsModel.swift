@@ -1,0 +1,308 @@
+import AppKit
+import Carbon.HIToolbox
+import ServiceManagement
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum SectionID: String, CaseIterable, Identifiable {
+    case general, dock, keyboard, appearance, exclusions
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return tr("Основные","General")
+        case .dock: return "Dock"
+        case .keyboard: return tr("Клавиатура","Keyboard")
+        case .appearance: return tr("Оформление","Appearance")
+        case .exclusions: return tr("Исключения","Exclusions")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .general: return "slider.horizontal.3"
+        case .dock: return "dock.rectangle"
+        case .keyboard: return "keyboard"
+        case .appearance: return "paintpalette"
+        case .exclusions: return "nosign"
+        }
+    }
+}
+
+struct AccessState: Equatable {
+    enum Availability { case disabled, needsAccess, partial, ready }
+    var control = false
+    var finder = Access.Readiness.missing
+    var dock = Access.Readiness.missing
+    var full = false
+    var images = false
+    var keyboard = false
+    var otherTarget = false
+
+    // macOS can allow a keyboard filter while every window target still
+    // requires a separate consent. The global trust bit is not sufficient.
+    var hasWindowTarget: Bool { full || finder == .allowed || otherTarget }
+
+    func readiness(_ target:String) -> Access.Readiness {
+        target == "com.apple.dock" ? dock : finder
+    }
+
+    func missingTargets(for options:Options) -> [String] {
+        guard options.keyboard.enabled || options.dock.enabled else { return [] }
+        var result = [String]()
+        if !hasWindowTarget { result.append("com.apple.finder") }
+        if options.dock.enabled && dock != .allowed { result.append("com.apple.dock") }
+        return result
+    }
+
+    func availability(for options:Options) -> Availability {
+        guard options.keyboard.enabled || options.dock.enabled else { return .disabled }
+        guard hasWindowTarget else { return .needsAccess }
+        let keys = options.keyboard.enabled && (keyboard || !options.onboarded)
+        let hover = options.dock.enabled && dock == .allowed
+        guard keys || hover else { return .needsAccess }
+        if keys != options.keyboard.enabled || hover != options.dock.enabled { return .partial }
+        return .ready
+    }
+
+    static func read(for options:Options) -> Self {
+        let control = AXIsProcessTrusted()
+        var state = Self(control:control,images:CGPreflightScreenCaptureAccess())
+        guard control, options.dock.enabled || options.keyboard.enabled else { return state }
+        if #available(macOS 27.3, *) {
+            state.full = Access.allowed(kAXTrustedCheckTargetAllApplications as String)
+        } else { state.full = control }
+        if options.dock.enabled { state.dock = Access.readiness("com.apple.dock") }
+        guard !state.full else { return state }
+        state.finder = Access.readiness("com.apple.finder")
+        guard !state.hasWindowTarget else { return state }
+        state.otherTarget = NSWorkspace.shared.runningApplications.contains { app in
+            guard app.activationPolicy == .regular, !app.isTerminated, let id = app.bundleIdentifier,
+                  id != "com.apple.finder", id != "com.apple.dock", id != Bundle.main.bundleIdentifier else { return false }
+            return (options.allows(.keyboard,id) || options.allows(.dock,id)) && Access.readiness(id) == .allowed
+        }
+        return state
+    }
+
+    static var limitedAccess: Bool {
+        if #available(macOS 27.3, *) { return true }
+        return false
+    }
+}
+
+final class SettingsModel: ObservableObject {
+    let prefs: Preferences
+    let engine: Switcher
+    @Published var page = SectionID.general
+    @Published var access = AccessState()
+    @Published var paused = false
+    @Published var login = SMAppService.Status.notRegistered
+    @Published var message = ""
+    @Published var recording = false
+    weak var window: NSWindow?
+    var onStatus: (() -> Void)?
+    private var recorder: Any?
+    private let checks = DispatchQueue(label:"local.stageleft.access",qos:.userInitiated)
+    private var revision = 0
+    private var checkedDock = false
+    private var checkedKeyboard = false
+
+    init(_ prefs:Preferences) {
+        self.prefs = prefs
+        engine = Switcher(prefs)
+        engine.notice = { [weak self] message in
+            self?.message = message
+            self?.onStatus?()
+        }
+    }
+
+    func start() {
+        engine.start()
+        prefs.changed = { [weak self] in self?.changed() }
+        refresh()
+    }
+
+    func changed() {
+        message = ""
+        engine.configure()
+        // Moving a slider does not change macOS permissions. Recheck them on
+        // activation or on demand, not once per intermediate preference value.
+        access.keyboard = engine.keyboard.enabled
+        if checkedDock != prefs.value.dock.enabled || checkedKeyboard != prefs.value.keyboard.enabled {
+            refresh()
+            return
+        }
+        onStatus?()
+    }
+
+    func refresh(retry:Bool = false) {
+        if retry {
+            message = ""
+            engine.configure()
+        }
+        login = SMAppService.mainApp.status
+        let options = prefs.value
+        checkedDock = options.dock.enabled
+        checkedKeyboard = options.keyboard.enabled
+        revision &+= 1
+        let token = revision
+        // Never block the key filter or the menu on a target's AX response.
+        checks.async { [weak self] in
+            let result = AccessState.read(for:options)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.revision == token else { return }
+                var state = result
+                state.keyboard = self.engine.keyboard.enabled
+                self.access = state
+                self.onStatus?()
+            }
+        }
+    }
+
+    func togglePause() {
+        paused.toggle()
+        engine.paused = paused
+        changed()
+    }
+
+    func setLogin(_ enabled:Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+            message = ""
+        } catch {
+            message = tr("Не удалось изменить запуск при входе. Проверьте раздел «Объекты входа».",
+                "Could not change login settings. Check Login Items in System Settings.")
+        }
+        refresh()
+    }
+
+    func askControl(_ bundles:[String]? = nil) {
+        var request: [String:Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true]
+        if #available(macOS 27.3, *) {
+            let ids = bundles ?? access.missingTargets(for:prefs.value).filter { access.readiness($0) != .unavailable }
+            guard !ids.isEmpty else { return }
+            request[kAXTrustedCheckOptionTargetBundleIdentifier as String] = ids
+        }
+        _ = AXIsProcessTrustedWithOptions(request as CFDictionary)
+        refresh(retry:true)
+        // A request can end up only under "+" in System Settings. Leave an
+        // actual system prompt in front when it has already taken focus.
+        if AccessState.limitedAccess {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.7) { [weak self] in
+                guard let self, self.window?.isKeyWindow == true, NSApp.isActive,
+                      !self.prefs.value.onboarded || self.page == .general else { return }
+                if let bundles {
+                    if bundles.contains(where:{ !Access.allowed($0) }) { self.openPrivacy() }
+                } else {
+                    let targets = self.access.missingTargets(for:self.prefs.value)
+                    if targets.contains(where:{ self.access.readiness($0) != .unavailable }) { self.openPrivacy() }
+                }
+            }
+        }
+    }
+
+    func revealDock() {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first
+        guard let url = running?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.apple.dock"),
+              Bundle(url:url)?.bundleIdentifier == "com.apple.dock" else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func askImages() {
+        _ = CGRequestScreenCaptureAccess()
+        refresh()
+    }
+
+    func openPrivacy(images:Bool = false) {
+        let pane = images ? "Privacy_ScreenCapture":"Privacy_Accessibility"
+        guard let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func chooseApplication(_ excluded:Bool) {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = URL(fileURLWithPath:"/Applications")
+        panel.prompt = excluded ? tr("Исключить","Exclude"):tr("Запросить доступ","Request access")
+        panel.beginSheetModal(for:window) { [weak self] result in
+            guard let self, result == .OK else { return }
+            let ids = panel.urls.compactMap { Bundle(url:$0)?.bundleIdentifier }.filter { $0 != Bundle.main.bundleIdentifier }
+            guard !ids.isEmpty else { return }
+            if excluded {
+                var value = self.prefs.value
+                for id in ids where value.excluded[id] == nil { value.excluded[id] = [.dock,.keyboard] }
+                self.prefs.value = value
+            } else { self.askControl(ids) }
+        }
+    }
+
+    func recordShortcut() {
+        if recording { stopRecording();return }
+        message = ""
+        recording = true
+        recorder = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
+            guard let self, self.recording else { return event }
+            guard !event.isARepeat else { return nil }
+            self.stopRecording()
+            if event.keyCode == 53 { return nil }
+            let flags = UInt64(event.modifierFlags.rawValue) & Shortcut.mask
+            let label = event.keyCode == 50 ? "\u{60}" :
+                event.keyCode == 49 ? tr("Пробел","Space") : (event.charactersIgnoringModifiers ?? "").uppercased()
+            let choice = Shortcut(key:event.keyCode,modifiers:flags,label:label)
+            guard flags != 0, flags & Shortcut.shift == 0 else {
+                self.message = tr("Нужна клавиша с ⌘, ⌥ или ⌃. ⇧ оставлен для обратного шага.",
+                    "Use a key with ⌘, ⌥ or ⌃. Shift is reserved for the reverse step.")
+                return nil
+            }
+            guard choice.valid, !event.modifierFlags.contains(.function),
+                choice.label.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+            else {
+                self.message = tr("Эта комбинация зарезервирована. Прежнее сочетание сохранено.",
+                    "That combination is reserved. Your previous shortcut is unchanged.")
+                return nil
+            }
+            if ShortcutConflict.unavailable(choice) {
+                self.message = tr("Сочетание занято. Прежнее сохранено.","Shortcut in use. Your previous shortcut is unchanged.")
+            } else { self.prefs.value.shortcut = choice }
+            return nil
+        }
+    }
+
+    func stopRecording() {
+        if let recorder { NSEvent.removeMonitor(recorder); self.recorder = nil }
+        recording = false
+    }
+}
+
+enum ShortcutConflict {
+    static func unavailable(_ choice:Shortcut) -> Bool {
+        guard choice.valid else { return true }
+        // The default intentionally replaces Next Window while the filter is active.
+        if choice.key == 50 && choice.modifiers == Shortcut.command { return false }
+        var flags: UInt32 = 0
+        if choice.modifiers & Shortcut.command != 0 { flags |= UInt32(cmdKey) }
+        if choice.modifiers & Shortcut.option != 0 { flags |= UInt32(optionKey) }
+        if choice.modifiers & Shortcut.control != 0 { flags |= UInt32(controlKey) }
+        var keys: Unmanaged<CFArray>?
+        let status = CopySymbolicHotKeys(&keys)
+        let system = keys?.takeRetainedValue() as? [[String:Any]] ?? []
+        guard status == noErr else { return true }
+        for mods in [flags, flags | UInt32(shiftKey)] {
+            if system.contains(where:{ row in
+                row[kHISymbolicHotKeyEnabled as String] as? Bool == true &&
+                row[kHISymbolicHotKeyCode as String] as? UInt16 == choice.key &&
+                row[kHISymbolicHotKeyModifiers as String] as? UInt32 == mods
+            }) { return true }
+            var reference: EventHotKeyRef?
+            let id = EventHotKeyID(signature:0x534C4654,id:1)
+            let result = RegisterEventHotKey(UInt32(choice.key),mods,id,GetApplicationEventTarget(),
+                OptionBits(kEventHotKeyExclusive),&reference)
+            guard result == noErr, let reference else { return true }
+            UnregisterEventHotKey(reference)
+        }
+        return false
+    }
+}

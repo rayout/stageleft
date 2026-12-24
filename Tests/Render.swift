@@ -1,0 +1,98 @@
+import AppKit
+import SwiftUI
+
+// Renders isolated sample data. No target apps, event tap, ScreenCaptureKit or saved user windows.
+@main
+struct Render {
+    @MainActor static func main() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let args = CommandLine.arguments
+        guard args.count > 1 else { print("Pass an output folder");exit(2) }
+        let folder = URL(fileURLWithPath:args[1],isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        let suite = "local.stageleft.render.\(getpid())"
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:defaults)
+        let settings = SettingsModel(prefs)
+        let window = NSWindow(contentRect:NSRect(x:0,y:0,width:870,height:736),
+            styleMask:[.borderless],backing:.buffered,defer:false)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(CGPoint(x:-8600,y:-8000))
+        var number = 0
+
+        func save<V:View>(_ root:V,_ width:CGFloat,_ height:CGFloat,_ name:String) throws {
+            let frame = CGRect(x:0,y:0,width:width,height:height)
+            let host = NSHostingView(rootView:root)
+            host.sizingOptions = []
+            window.setContentSize(frame.size)
+            host.frame = frame
+            window.contentView = host
+            window.orderBack(nil)
+            RunLoop.main.run(until:Date(timeIntervalSinceNow:0.23))
+            host.layoutSubtreeIfNeeded()
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in:frame) else { exit(3) }
+            host.cacheDisplay(in:frame,to:bitmap)
+            guard let png = bitmap.representation(using:.png,properties:[:]) else { exit(4) }
+            try png.write(to:folder.appendingPathComponent(name+".png"))
+            number += 1
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        for theme in [Appearance.dark,Appearance.light] {
+            let dark = theme == .dark
+            window.appearance = NSAppearance(named:dark ? .darkAqua:.aqua)
+            var options = Options()
+            options.theme = theme
+            prefs.value = options
+            let prefix = theme.rawValue+"-"
+            try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+"welcome")
+            options.keyboard.enabled = true
+            options.onboarded = true
+            prefs.value = options
+            settings.page = .general
+            settings.access = .init(control:true,keyboard:true)
+            try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"access-ask")
+            settings.access.finder = .allowed
+            try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+"access-partial")
+            settings.access.dock = .refused
+            try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"access-refused")
+            settings.access.dock = .unavailable
+            try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"access-unavailable")
+            settings.access = .init(control:true,finder:.allowed,dock:.allowed,full:false,images:true,keyboard:true)
+            options.dock.style = .fan
+            options.excluded["com.apple.finder"] = [.keyboard]
+            prefs.value = options
+            for page in SectionID.allCases {
+                settings.page = page
+                try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+page.rawValue)
+            }
+            settings.access = .init()
+            for style in Presentation.allCases {
+                options.dock.style = style
+                options.keyboard.style = style
+                let picker = PickerState()
+                Demo.fill(picker,options:options,source:dark ? .keyboard:.dock,count:5,area:CGSize(width:1024,height:810),edge:dark ? nil:.left)
+                picker.hover = picker.selected
+                if style == .strip {
+                    picker.cards[0].rememberedAt = Date()
+                    picker.cards[2].image = nil
+                }
+                try save(PickerBody(model:picker),picker.size.width,picker.size.height,prefix+"picker-"+style.rawValue)
+                guard let id = picker.selected else { exit(5) }
+                picker.close(id)
+                guard picker.cards.count == 4, !picker.cards.contains(where:{ $0.id == id }),
+                      picker.hover == nil, picker.selected != id else { exit(6) }
+                Demo.fill(picker,options:options,source:.dock)
+                guard picker.cards.count == 3, picker.cards.allSatisfy({ $0.id.pid == 0 }) else { exit(7) }
+            }
+        }
+        print("Rendered",number,SectionID.keyboard.title)
+        window.close()
+    }
+}

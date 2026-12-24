@@ -1,0 +1,2 @@
+"NSAccessibilityUsageDescription" = "StageLeft находит значки Dock и окна приложений, переключается на выбранное окно и закрывает его по нажатию на крестик.";
+"NSScreenCaptureUsageDescription" = "StageLeft показывает снимки окон при наведении и выборе. Изображения остаются только в памяти.";

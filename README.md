@@ -1,0 +1,57 @@
+# StageLeft
+
+Preview an app’s windows in the Dock and switch between them with the keyboard.
+
+[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.1.9) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
+
+![Three sample windows in the StageLeft picker above the Dock](docs/assets/previews.jpg)
+
+## Get started
+
+1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.1.9/StageLeft-0.1.9-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.1.9/StageLeft-0.1.9-universal.zip). Move StageLeft to Applications and open it.
+2. Enable the Dock, keyboard switching or both. Choose **Set up access…** to let StageLeft read and focus windows through Accessibility. Where macOS offers access per app, include the apps you want to switch and the system Dock for hover.
+3. Allow Screen Recording for thumbnails, or use the window list with titles alone. Return to StageLeft and check access. If macOS asks you to relaunch the app, open the same copy again.
+
+The download targets macOS 14 or later and includes Apple silicon and Intel binaries. This preview build is ad hoc signed and hasn’t been notarized by Apple. macOS may block it or ask for permissions again after an update. You can also [build it locally](#build-from-source).
+
+## Pick a window
+
+- **From the Dock** — hover over an app icon and click a thumbnail. Pause on a thumbnail for 0.4 seconds to see a larger snapshot. Moving away dismisses it without changing focus or rearranging the windows. You can move diagonally from the icon to the picker.
+- **From the keyboard** — turn on Keyboard to let StageLeft handle <kbd>⌘</kbd> + <kbd>&#96;</kbd>. Tap to return to the last window. Hold ⌘ and press the grave key again to cycle. Use Shift to reverse direction or the arrows to select. Release ⌘ or press Return to switch. Escape cancels. ⌘ Tab keeps switching apps.
+- **Close one window** — click the red close button when available. The app handles its usual save prompt.
+- **Customize** — set independent layouts, sizes, hover previews and delays for Dock and Keyboard. Choose Strip, Grid, Fan, Stack or List. You can reassign the shortcut and exclude individual apps.
+
+StageLeft runs in the menu bar. Open it again from Applications to return to settings. It works with the system Dock and can be used with Stage Manager on or off.
+
+## What to expect
+
+StageLeft uses Accessibility and the app’s Window menu to identify windows, including minimized windows. Some apps don’t expose all their windows. Switching to a different Space or group depends on macOS and the app. A window that has been closed or can’t be identified reliably may be unavailable.
+
+The public build uses ScreenCaptureKit for previews. Hidden or minimized windows may only provide a tiny image or none at all. Small snapshots stay in the picker. You can still select a window by its title. The demo uses the real picker with illustrated sample windows.
+
+Images stay in memory while the picker is in use, including preparation during the hover delay. The app releases them when the picker closes. It doesn’t record audio or send screenshots to a server.
+
+## Build from source
+
+Use a Mac with Swift and the macOS 27.3 SDK or later. The build targets macOS 14. The app has no external package dependencies.
+
+~~~sh
+make test
+make verify
+open build/standard/StageLeft.app
+~~~
+
+`make universal` creates a ZIP in `build/distribution`. To also build the DMG and SHA-256 checksums, use Python 3 and the packaging dependencies.
+
+~~~sh
+python3 -m venv build/packaging
+. build/packaging/bin/activate
+python3 -m pip install -r Tools/dmg-requirements.txt
+make dmg
+~~~
+
+The application has been exercised on an Apple silicon Mac. Both binary slices are checked during packaging. Runtime behavior on Intel and older macOS releases is unverified. See [the demo tools](Tools/Film/README.md) to render the website examples.
+
+## More by rayout
+
+[Apsio](https://rayout.github.io/apsio/?lang=en) puts apps and websites in a customizable grid with folders and keyboard shortcuts.

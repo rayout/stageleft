@@ -1,0 +1,100 @@
+import Foundation
+
+// Dimensions are independent of captured images. Leaving space for the actual
+// Dock icon matters when the Dock auto-hides and visibleFrame spans the whole screen.
+struct PickerLayout: Equatable {
+    static let header: CGFloat = 60
+    static let margin: CGFloat = 24
+    static let gap: CGFloat = 8
+    let style: Presentation
+    let vertical: Bool
+    let columns: Int
+    let tile: CGSize
+    let size: CGSize
+    let capacity: Int
+
+    func visibleRange(selected:Int, count:Int) -> Range<Int> {
+        let start = min(max(0,selected-capacity/2),max(0,count-capacity))
+        return start..<min(count,start+capacity)
+    }
+
+    static func area(in frame: CGRect, icon: CGRect?, edge: Edge?) -> CGRect {
+        var result = frame.insetBy(dx:12,dy:12)
+        guard let icon, let edge else { return result }
+        switch edge {
+        case .left:
+            let x = max(result.minX,icon.maxX+10)
+            result = CGRect(x:x,y:result.minY,width:max(0,result.maxX-x),height:result.height)
+        case .right:
+            result.size.width = max(0,min(icon.minX-10,result.maxX)-result.minX)
+        case .bottom:
+            let y = max(result.minY,icon.maxY+10)
+            result = CGRect(x:result.minX,y:y,width:result.width,height:max(0,result.maxY-y))
+        }
+        return result
+    }
+
+    init(profile:Profile, count:Int, available:CGSize, edge:Edge? = nil, images:Bool = true) {
+        let n = max(1,count)
+        let level = min(2,max(0,profile.size))
+        let maxWidth = max(1,available.width-Self.margin)
+        let maxHeight = max(1,available.height-Self.header)
+        var requested: Presentation = images && maxWidth >= 176 && maxHeight >= 130 ? profile.style : .list
+        let w = min(maxWidth,CGFloat(192+level*52))
+        let h = min(maxHeight,round(w*0.60)+50)
+        let gap = Self.gap
+        let alongSide = edge == .left || edge == .right
+        if requested == .fan && (maxWidth < w+46 || maxHeight < h+46 ||
+                n > 1 && (alongSide ? maxHeight < 2*h+54 : maxWidth < 2*w+54)) { requested = .list }
+        if requested == .stack && (maxWidth < 240 || maxHeight < 160) { requested = .list }
+        let content: CGSize
+        switch requested {
+        case .list:
+            style = .list
+            columns = 1
+            vertical = true
+            tile = CGSize(width:min(maxWidth,CGFloat(336+level*58)),height:CGFloat(32+level*7))
+            capacity = max(1,Int((maxHeight+4)/(tile.height+4)))
+            content = CGSize(width:tile.width,height:min(maxHeight,CGFloat(n)*(tile.height+4)-4))
+        case .grid:
+            style = .grid
+            vertical = true
+            tile = CGSize(width:w,height:h)
+            let fit = max(1,Int((maxWidth+gap)/(w+gap)))
+            columns = min(fit,max(1,Int(ceil(sqrt(Double(n))))))
+            let rows = (n+columns-1)/columns
+            capacity = columns * max(1,Int((maxHeight+gap)/(h+gap)))
+            content = CGSize(width:CGFloat(columns)*(w+gap)-gap,height:min(maxHeight,CGFloat(rows)*(h+gap)-gap))
+        case .fan:
+            style = .fan
+            columns = 1
+            vertical = alongSide
+            tile = CGSize(width:w,height:h)
+            let room = alongSide ? maxHeight : maxWidth
+            capacity = min(n,5,max(1,Int((room-46+gap)/((alongSide ? h:w)+gap))))
+            let width = alongSide ? w : CGFloat(capacity)*(w+gap)-gap
+            let height = alongSide ? CGFloat(capacity)*(h+gap)-gap : h
+            content = CGSize(width:width+46,height:height+46)
+        case .stack:
+            style = .stack
+            columns = 1
+            vertical = false
+            capacity = 1
+            let width = min(maxWidth-54,CGFloat(290+level*80))
+            let height = min(maxHeight-30,round(width*0.60)+50)
+            tile = CGSize(width:width,height:height)
+            content = CGSize(width:width+54,height:height+30)
+        case .strip:
+            style = .strip
+            columns = 1
+            vertical = alongSide
+            tile = CGSize(width:w,height:h)
+            capacity = max(1,Int((alongSide ? maxHeight+gap : maxWidth+gap)/(alongSide ? h+gap : w+gap)))
+            content = alongSide
+                ? CGSize(width:w,height:min(maxHeight,CGFloat(n)*(h+gap)-gap))
+                : CGSize(width:min(maxWidth,CGFloat(n)*(w+gap)-gap),height:h)
+        }
+        size = CGSize(width:min(available.width,content.width+Self.margin),
+                      height:min(available.height,content.height+Self.header))
+    }
+}
