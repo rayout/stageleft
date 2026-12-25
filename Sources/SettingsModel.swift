@@ -96,7 +96,9 @@ final class SettingsModel: ObservableObject {
     @Published var paused = false
     @Published var login = SMAppService.Status.notRegistered
     @Published var message = ""
-    @Published var recording = false
+    @Published var recording = false {
+        didSet { engine.keyboard.recording = recording }
+    }
     weak var window: NSWindow?
     var onStatus: (() -> Void)?
     private var recorder: Any?
@@ -278,6 +280,10 @@ final class SettingsModel: ObservableObject {
 }
 
 enum ShortcutConflict {
+    static func appSwitcherUnavailable() -> Bool {
+        reserved(key:48,flags:UInt32(optionKey))
+    }
+
     static func unavailable(_ choice:Shortcut) -> Bool {
         guard choice.valid else { return true }
         // The default intentionally replaces Next Window while the filter is active.
@@ -286,6 +292,10 @@ enum ShortcutConflict {
         if choice.modifiers & Shortcut.command != 0 { flags |= UInt32(cmdKey) }
         if choice.modifiers & Shortcut.option != 0 { flags |= UInt32(optionKey) }
         if choice.modifiers & Shortcut.control != 0 { flags |= UInt32(controlKey) }
+        return reserved(key:choice.key,flags:flags)
+    }
+
+    private static func reserved(key:UInt16,flags:UInt32) -> Bool {
         var keys: Unmanaged<CFArray>?
         let status = CopySymbolicHotKeys(&keys)
         let system = keys?.takeRetainedValue() as? [[String:Any]] ?? []
@@ -293,12 +303,12 @@ enum ShortcutConflict {
         for mods in [flags, flags | UInt32(shiftKey)] {
             if system.contains(where:{ row in
                 row[kHISymbolicHotKeyEnabled as String] as? Bool == true &&
-                row[kHISymbolicHotKeyCode as String] as? UInt16 == choice.key &&
+                row[kHISymbolicHotKeyCode as String] as? UInt16 == key &&
                 row[kHISymbolicHotKeyModifiers as String] as? UInt32 == mods
             }) { return true }
             var reference: EventHotKeyRef?
             let id = EventHotKeyID(signature:0x534C4654,id:1)
-            let result = RegisterEventHotKey(UInt32(choice.key),mods,id,GetApplicationEventTarget(),
+            let result = RegisterEventHotKey(UInt32(key),mods,id,GetApplicationEventTarget(),
                 OptionBits(kEventHotKeyExclusive),&reference)
             guard result == noErr, let reference else { return true }
             UnregisterEventHotKey(reference)

@@ -128,6 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if v.keyboard.enabled {
                     item(access.keyboard ? tr("Сочетание ","Shortcut ") + v.shortcut.display:
                         tr("Сочетание недоступно","Shortcut unavailable"))
+                    if v.switchesApps && settings.engine.keyboard.switchesApps {
+                        item(tr("Приложения  ⌥Tab","Applications  ⌥Tab"))
+                    }
                 }
                 if !access.images && ((v.dock.enabled && v.dock.style != .list) || (v.keyboard.enabled && v.keyboard.style != .list)) {
                     item(tr("Без миниатюр","No thumbnails"))

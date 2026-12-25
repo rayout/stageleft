@@ -151,7 +151,406 @@ struct CoreTests {
         Checks.check(requests.last! == nil)
     }
 
+    static func checkApplicationKeys() {
+        let alt = Shortcut.option, cmd = Shortcut.command, shift = Shortcut.shift
+        var filter = KeyFilter()
+        func key(_ n:UInt16,_ flags:UInt64,_ type:CGEventType = .keyDown,
+                 repeatKey:Bool = false, eligible:Bool = true) -> (Bool,KeyCommand?) {
+            filter.handle(type:type,key:n,flags:flags,repeatKey:repeatKey,eligible:eligible)
+        }
+        // Never intercept Tab, Command-Tab or arbitrary modifiers. With the
+        // new preference disabled even Option-Tab is passed to the system.
+        Checks.check(!key(48,alt).0)
+        filter.applications = true
+        for mods:UInt64 in [0,shift,cmd,cmd|shift,cmd|alt,Shortcut.control,alt|Shortcut.control] {
+            Checks.check(!key(48,mods).0 && !filter.selecting)
+        }
+        Checks.check(!key(48,alt,eligible:false).0)
+        Checks.check(!key(48,alt,repeatKey:true).0)
+        Checks.check(!key(50,alt|cmd).0)
+        Checks.check(key(48,alt).1 == .application(1))
+        Checks.check(key(48,alt,repeatKey:true).0)
+        Checks.check(key(48,alt,repeatKey:true).1 == nil)
+        Checks.check(key(48,alt,.keyUp).0)
+        Checks.check(key(55,alt|cmd,.flagsChanged).1 == nil)
+        Checks.check(key(50,alt|cmd,eligible:false).1 == .window(1))
+        Checks.check(key(50,alt|cmd,.keyUp).0)
+        Checks.check(key(55,alt,.flagsChanged).1 == nil && filter.selecting)
+        Checks.check(key(50,alt|shift).1 == .window(-1))
+        Checks.check(key(50,alt,.keyUp).0)
+        Checks.check(key(124,alt).1 == .arrow(124))
+        Checks.check(key(124,alt,.keyUp).0)
+        Checks.check(key(48,alt|shift).1 == .application(-1))
+        Checks.check(key(58,0,.flagsChanged).1 == .finish && !filter.selecting)
+        Checks.check(key(48,0,.keyUp).0 && !key(48,0,.keyUp).0)
+        Checks.check(key(48,alt).1 == .application(1))
+        Checks.check(key(50,alt|cmd|shift).1 == .window(-1))
+        Checks.check(key(58,cmd,.flagsChanged).1 == .finish)
+        Checks.check(key(55,0,.flagsChanged).1 == nil)
+        Checks.check(key(50,0,.keyUp).0)
+        Checks.check(key(48,0,.keyUp).0)
+        for n:UInt16 in [53,36,76,0,48] {
+            Checks.check(key(48,alt).1 == .application(1))
+            Checks.check(key(48,alt,.keyUp).0)
+            let (blocked,action) = key(n,n == 48 ? cmd:alt)
+            Checks.check(blocked == [53,36,76].contains(n))
+            Checks.check(action == ([36,76].contains(n) ? .finish:.cancel))
+            Checks.check(key(n,0,.keyUp).0 == blocked)
+            Checks.check(!filter.selecting && key(58,0,.flagsChanged).1 == nil)
+        }
+        Checks.check(key(50,cmd).1 == .step(1))
+        Checks.check(key(55,0,.flagsChanged).1 == .finish)
+        Checks.check(key(50,0,.keyUp).0)
+        // The configurable one-app shortcut must not capture the nested key.
+        filter.shortcut = Shortcut(key:50,modifiers:alt,label:"grave")
+        Checks.check(key(50,alt).1 == .step(1))
+        Checks.check(key(58,0,.flagsChanged).1 == .finish)
+        Checks.check(key(50,0,.keyUp).0)
+        Checks.check(key(48,alt).1 == .application(1))
+        Checks.check(key(50,alt).1 == .window(1))
+        filter.cancel()
+        Checks.check(key(58,0,.flagsChanged).1 == nil)
+        Checks.check(key(50,0,.keyUp).0 && key(48,0,.keyUp).0)
+    }
+
+    static func checkApplications() {
+        var prefs = Options()
+        prefs.keyboard.enabled = true
+        let legacy = try! JSONEncoder().encode(prefs)
+        Checks.check(!String(decoding:legacy,as:UTF8.self).contains("switchApps"))
+        let old = try! JSONDecoder().decode(Options.self,from:legacy)
+        Checks.check(!old.switchesApps && old.keyboard.enabled && old.shortcut == Shortcut())
+        prefs.switchApps = true
+        let saved = try! JSONDecoder().decode(Options.self,from:JSONEncoder().encode(prefs))
+        Checks.check(saved.switchesApps)
+        prefs.keyboard.enabled = false
+        Checks.check(!prefs.switchesApps && prefs.switchApps == true)
+        prefs.keyboard.enabled = true
+        prefs.excluded["Mail"] = [.keyboard]
+        prefs.excluded["Finder"] = [.dock]
+        let candidates = ["Notes","Mail","Finder","Terminal","Notes"].filter { prefs.allows(.keyboard,$0) }
+        var recent = Recency<String>()
+        for app in ["Terminal","Mail","Finder","Notes"] { recent.focus(app) }
+        func start(_ delta:Int) -> ApplicationSelection {
+            ApplicationSelection(running:candidates,recent:recent,active:"Notes",delta:delta)!
+        }
+        for running in [[], ["Notes"],["Notes","Notes"],["Terminal","Finder"]] {
+            Checks.check(ApplicationSelection(running:running,recent:recent,active:"Notes",delta:1) == nil)
+        }
+        var apps = start(1)
+        Checks.check(apps.order == ["Notes","Finder","Terminal"])
+        Checks.check(apps.target == .application("Finder"))
+        Checks.check(start(-1).target == .application("Terminal"))
+        let ids = (1...4).map { WindowID(pid:77,token:UInt64($0)) }
+        let stale = apps.revision
+        apps.selectWindow(1)
+        apps.selectWindow(1)
+        Checks.check(apps.target == .waiting)
+        apps.step(1)
+        Checks.check(apps.target == .application("Terminal"))
+        apps.step(-1)
+        Checks.check(!apps.load(ids,revision:stale) && apps.windows == nil)
+        apps.selectWindow(1)
+        apps.selectWindow(1)
+        Checks.check(apps.load(ids,revision:apps.revision))
+        Checks.check(apps.target == .window(ids[1]))
+        Checks.check(!apps.load([ids[3]],revision:apps.revision))
+        apps.remove(ids[0])
+        Checks.check(apps.target == .window(ids[1]))
+        apps.remove(ids[1])
+        Checks.check(apps.target == .unavailable)
+        apps.selectWindow(1)
+        Checks.check(apps.target == .window(ids[2]))
+        apps.up()
+        Checks.check(apps.target == .application("Finder"))
+        apps.selectWindow(-1)
+        Checks.check(apps.target == .window(ids[3]))
+        apps.focus("Mail")
+        Checks.check(apps.target == .window(ids[3]))
+        apps.focus("Terminal")
+        Checks.check(apps.windows == nil && !apps.inWindows)
+        apps.forget("Finder")
+        Checks.check(apps.order == ["Notes","Terminal"])
+        Checks.check(apps.load([],revision:apps.revision))
+        apps.selectWindow(1)
+        Checks.check(apps.target == .unavailable)
+        apps.up()
+        Checks.check(apps.target == .application("Terminal"))
+        // A late AX result must produce exactly the same selection as an
+        // immediate one, for any sequence of forward and backward steps.
+        for n in 1...8 {
+            let list = (1...n).map { WindowID(pid:103,token:UInt64($0)) }
+            for pattern in 0..<64 {
+                var ready = start(1), slow = start(1)
+                _ = ready.load(list,revision:ready.revision)
+                for bit in 0..<6 {
+                    let step = (pattern >> bit) & 1 == 0 ? 1 : -1
+                    ready.selectWindow(step)
+                    slow.selectWindow(step)
+                }
+                Checks.check(slow.target == .waiting)
+                _ = slow.load(list,revision:slow.revision)
+                Checks.check(ready.target == slow.target)
+            }
+        }
+        let many = (0..<107).map { "app\($0)" }
+        var large = ApplicationSelection(running:many,recent:Recency(),active:many[0],delta:-1)!
+        for id in many {
+            large.step(1)
+            Checks.check(large.app == id)
+            let bar = ApplicationBar(order:many,selected:id,width:620,inWindows:false,status:.loading) {
+                .init(id:$0,name:$0,icon:nil)
+            }!
+            Checks.check(bar.selected.id == id && bar.items.count == 7 && bar.total == 107)
+            Checks.check(bar.items.contains(where:{ $0.id == id }))
+        }
+        for width:CGFloat in [300,350,460,500,630,740,772,928,1080,1800] {
+            for height:CGFloat in [228,280,320,407,760] {
+                for level in 0...2 {
+                    for images in [false,true] {
+                        let space = CGSize(width:width,height:height)
+                        let layout = PickerLayout(applications:Profile(size:level),available:space,images:images)
+                        Checks.check(layout.size.width <= width && layout.size.height <= height)
+                        Checks.check(layout.capacity >= 1 && (images || layout.style == .list))
+                        let range = layout.visibleRange(selected:9,count:16)
+                        Checks.check(range.contains(9) && range.count == layout.capacity)
+                        if !layout.vertical {
+                            let row = CGFloat(layout.capacity)*(layout.tile.width+8)-8
+                            Checks.check(row <= layout.size.width-24)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func checkApplicationFlow() {
+        let alt = Shortcut.option, cmd = Shortcut.command, shift = Shortcut.shift
+        let running = ["Terminal","Finder","Mail","Notes"]
+        let windows = (0...3).map { WindowID(pid:5,token:UInt64($0)) }
+        var filter = KeyFilter()
+        filter.applications = true
+        let keyboard = Keyboard(filter:filter)
+        var selection: ApplicationSelection?
+        var targets = [ApplicationSelection.Target]()
+        var cancelCount = 0
+        keyboard.acceptApps = { true }
+        keyboard.send = { command in
+            switch command {
+            case .application(let step) where selection == nil:
+                selection = ApplicationSelection(running:running,recent:Recency(),active:"Terminal",delta:step)
+            case .finish:
+                if let target = selection?.target { targets.append(target) }
+                selection = nil
+            case .cancel:
+                cancelCount += 1
+                selection = nil
+            default: selection?.navigate(command)
+            }
+        }
+        func press(_ code:UInt16,_ flags:UInt64) {
+            Checks.check(keyboard.route(.keyDown,code,flags))
+            Checks.check(keyboard.route(.keyUp,code,flags))
+        }
+        func release() {
+            Checks.check(!keyboard.route(.flagsChanged,58,0))
+            Checks.check(!keyboard.selecting)
+        }
+        keyboard.recording = true
+        Checks.check(!keyboard.route(.keyDown,48,alt))
+        keyboard.recording = false
+        press(48,alt)
+        release()
+        Checks.check(targets == [.application("Finder")] && cancelCount == 0)
+        press(48,alt)
+        press(48,alt)
+        press(123,alt)
+        Checks.check(selection?.app == "Finder")
+        press(50,alt|cmd)
+        Checks.check(!keyboard.route(.flagsChanged,55,alt))
+        press(124,alt)
+        Checks.check(selection?.target == .waiting && keyboard.selecting)
+        let revision = selection!.revision
+        Checks.check(selection?.load(windows,revision:revision) == true)
+        release()
+        Checks.check(targets == [.application("Finder"),.window(windows[1])])
+        press(48,alt|shift)
+        Checks.check(selection?.app == "Notes")
+        press(125,alt)
+        press(126,alt)
+        Checks.check(selection?.target == .application("Notes"))
+        press(50,alt|cmd)
+        press(48,alt|cmd)
+        Checks.check(selection?.target == .application("Terminal"))
+        press(53,alt)
+        release()
+        Checks.check(cancelCount == 1 && targets.count == 2 && selection == nil)
+        press(48,alt)
+        press(50,alt|cmd|shift)
+        let stamp = selection!.revision
+        Checks.check(selection?.load(windows,revision:stamp) == true)
+        press(36,alt)
+        release()
+        Checks.check(targets.count == 3 && targets.last == .window(windows[3]))
+        press(48,alt)
+        Checks.check(!keyboard.route(.keyDown,48,cmd))
+        release()
+        Checks.check(cancelCount == 2 && targets.count == 3)
+        keyboard.waitForWindow()
+        Checks.check(!keyboard.route(.flagsChanged,55,0))
+        Checks.check(keyboard.awaitingWindow)
+        Checks.check(!keyboard.route(.keyDown,0,0))
+        Checks.check(!keyboard.awaitingWindow)
+        keyboard.waitForWindow()
+        keyboard.stop()
+        Checks.check(!keyboard.awaitingWindow)
+    }
+
+    static func checkQueuedInput() {
+        var filter = KeyFilter()
+        filter.applications = true
+        let keyboard = Keyboard(filter:filter)
+        keyboard.acceptApps = { true }
+        keyboard.accept = { true }
+        var events = [KeyCommand]()
+        keyboard.send = { [weak keyboard] event in
+            events.append(event)
+            if event == .finish || event == .cancel { keyboard?.resetSelection() }
+        }
+        func press(_ code:UInt16,_ flags:UInt64) {
+            Checks.check(keyboard.route(.keyDown,code,flags,deferred:true))
+            Checks.check(keyboard.route(.keyUp,code,flags,deferred:true))
+        }
+        func drain() {
+            var ready = false
+            DispatchQueue.main.async { ready = true }
+            let deadline = Date(timeIntervalSinceNow:0.5)
+            while !ready && Date() < deadline {
+                _ = RunLoop.main.run(mode:.default,before:deadline)
+            }
+            Checks.check(ready)
+        }
+        for end:UInt16 in [58,53,36] {
+            for next:UInt16 in [48,50] {
+                events.removeAll()
+                press(48,Shortcut.option)
+                if end == 58 { _ = keyboard.route(.flagsChanged,58,0,deferred:true) }
+                else { press(end,Shortcut.option) }
+                press(next,next == 48 ? Shortcut.option : Shortcut.command)
+                drain()
+                Checks.check(keyboard.selecting)
+                Checks.check(events == [.application(1),end == 53 ? .cancel:.finish,next == 48 ? .application(1):.step(1)])
+                _ = keyboard.route(.flagsChanged,58,0,deferred:true)
+                drain()
+                Checks.check(!keyboard.selecting && events.count == 4 && events.last == .finish)
+            }
+        }
+        keyboard.send = { [weak keyboard] event in
+            if event == .finish { keyboard?.waitForWindow() }
+        }
+        press(48,Shortcut.option)
+        _ = keyboard.route(.flagsChanged,58,0,deferred:true)
+        Checks.check(!keyboard.route(.keyDown,0,0,deferred:true))
+        drain()
+        Checks.check(!keyboard.awaitingWindow)
+        keyboard.stop()
+    }
+
+    // Stand-ins receive the same activation requests as a running application
+    // without interacting with other processes or the real keyboard.
+    final class SampleApp:NSRunningApplication, @unchecked Sendable {
+        let id:String
+        let pid:pid_t
+        var policy = NSApplication.ActivationPolicy.regular
+        var testTerminated = false
+        var testHidden = false
+        var testActive = false
+        var events = [String]()
+
+        init(_ id:String,_ pid:pid_t) { self.id = id;self.pid = pid;super.init() }
+        override var bundleIdentifier:String? { id }
+        override var localizedName:String? { id }
+        override var processIdentifier:pid_t { pid }
+        override var isTerminated:Bool { testTerminated }
+        override var isActive:Bool { testActive }
+        override var isHidden:Bool { testHidden }
+        override var activationPolicy:NSApplication.ActivationPolicy { policy }
+        override func isEqual(_ object:Any?) -> Bool { (object as? SampleApp)?.pid == pid }
+        override var hash:Int { Int(pid) }
+        override func unhide() -> Bool { events.append("unhide");testHidden = false;return true }
+        override func activate(options:NSApplication.ActivationOptions = []) -> Bool {
+            events.append("activate")
+            testActive = true
+            return true
+        }
+    }
+
+    static func checkHistory() {
+        let editor = SampleApp("Editor",-1), finder = SampleApp("Finder",-2), mail = SampleApp("Mail",-3)
+        let agent = SampleApp("Menu",-4), own = SampleApp("StageLeft",getpid())
+        let secret = SampleApp("Secret",-5), stopped = SampleApp("Stopped",-6), second = SampleApp("Mail",-7)
+        editor.testActive = true
+        agent.policy = .accessory
+        stopped.testTerminated = true
+        finder.testHidden = true
+        let processes = [editor,mail,secret,agent,stopped,finder,own,second]
+        var probes = 0
+        let cancelled = Catalog().scan(finder,forPicker:.strip,cancelled:{ probes += 1;return true })
+        Checks.check(probes == 1 && cancelled.windows.isEmpty && cancelled.current == nil)
+        var prefs = Options()
+        prefs.keyboard.enabled = true
+        prefs.excluded["Secret"] = [.keyboard]
+        prefs.excluded["Finder"] = [.dock]
+        var history = ApplicationHistory()
+        history.refresh(active:editor,options:prefs,enabled:true,runningApps:processes)
+        Checks.check(history.apps.isEmpty)
+        prefs.switchApps = true
+        history.refresh(active:editor,options:prefs,enabled:true,runningApps:processes)
+        Checks.check(history.apps.count == 3 && !history.accepts("Secret") && history.accepts("Editor"))
+        Checks.check(history.apps["Mail"] === mail)
+        let token = history.seed
+        history.seedOrder([-5,-4,-1,-2,-2,-7,-3],token:token)
+        var selection = history.selection(active:"Editor",delta:1)!
+        Checks.check(selection.order == ["Editor","Finder","Mail"])
+        let pending = selection.revision
+        selection.navigate(.application(1))
+        selection.navigate(.arrow(123))
+        Checks.check(!selection.load([WindowID(pid:-7,token:1)],revision:pending))
+        Checks.check(processes.allSatisfy { $0.events.isEmpty })
+        Checks.check(selection.target == .application("Finder"))
+        Checks.check(history.activate(selection.app))
+        Checks.check(finder.events == ["unhide","activate"] && mail.events.isEmpty)
+        editor.testActive = false
+        history.refresh(active:finder,options:prefs,enabled:true,runningApps:processes)
+        Checks.check(history.selection(active:"Finder",delta:1)?.target == .application("Editor"))
+        finder.testActive = false
+        second.testActive = true
+        history.refresh(active:second,options:prefs,enabled:true,runningApps:processes)
+        second.testActive = false
+        editor.testActive = true
+        history.refresh(active:editor,options:prefs,enabled:true,runningApps:processes)
+        Checks.check(history.apps["Mail"] === second)
+        Checks.check(history.selection(active:"Editor",delta:1)?.target == .application("Mail"))
+        second.testTerminated = true
+        Checks.check(!history.activate("Mail") && mail.events.isEmpty)
+        prefs.excluded["Mail"] = [.keyboard]
+        history.refresh(active:editor,options:prefs,enabled:true,runningApps:processes)
+        Checks.check(history.selection(active:"Editor",delta:1)?.target == .application("Finder"))
+        Checks.check(!history.activate("Secret") && secret.events.isEmpty)
+        history.refresh(active:editor,options:prefs,enabled:false,runningApps:processes)
+        Checks.check(history.apps.isEmpty && history.seed != token && !history.activate("Editor"))
+        prefs.excluded = [:]
+        history.refresh(active:editor,options:prefs,enabled:true,runningApps:processes)
+        history.seedOrder([-2,-1,-3],token:token)
+        Checks.check(history.selection(active:"Editor",delta:1)?.target == .application("Mail"))
+    }
+
     static func main() {
+        checkQueuedInput()
+        checkHistory()
+        checkApplicationFlow()
+        checkApplicationKeys()
+        checkApplications()
         checkDockTransit()
         checkPeek()
         checkPreviewPolicy()

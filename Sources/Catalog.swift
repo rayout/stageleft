@@ -150,13 +150,16 @@ final class Catalog {
         return scan(app).windows.contains(where:\.selectable)
     }
 
-    func scan(_ app:NSRunningApplication, forPicker style:Presentation? = nil) -> Snapshot {
-        guard let bundle = app.bundleIdentifier, Access.allowed(bundle) else { return Snapshot(windows:[],current:nil) }
+    func scan(_ app:NSRunningApplication, forPicker style:Presentation? = nil,
+              cancelled:()->Bool = { false }) -> Snapshot {
+        let empty = Snapshot(windows:[],current:nil)
+        guard !cancelled(), let bundle = app.bundleIdentifier, Access.allowed(bundle) else { return empty }
         let owners = NSRunningApplication.runningApplications(withBundleIdentifier:bundle)
             .filter { !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath() == app.bundleURL?.resolvingSymlinksInPath() }
             .sorted { $0.processIdentifier < $1.processIdentifier }
         var result = [Candidate]()
         for owner in owners {
+            guard !cancelled() else { return empty }
             let pid = owner.processIdentifier
             let ax = Access.element(pid)
             let focused = ax.focused
@@ -171,6 +174,7 @@ final class Catalog {
                 return !candidate.app.isTerminated && candidate.app == owner
             }
             var records = [Candidate]()
+            guard !cancelled() else { return empty }
             var menu = WindowMenu.items(of:ax)
             if menu.isEmpty, previous.contains(where:{ $0.menu != nil }) {
                 // During a full-screen transition AppKit can momentarily expose
@@ -178,12 +182,20 @@ final class Catalog {
                 Thread.sleep(forTimeInterval:0.035)
                 menu = WindowMenu.items(of:ax)
             }
-            let names = menu.map(\.name)
+            guard !cancelled() else { return empty }
+            var names = [String]()
+            for item in menu {
+                guard !cancelled() else { return empty }
+                names.append(item.name)
+            }
+            guard !cancelled() else { return empty }
             let menuKeys = Set(names.map(WindowMenu.titleKey))
             var windows = ax.windows
             if let current, !windows.contains(where: { current.matches($0) }) { windows.append(current) }
             var visible = [(AXUIElement,String,CGRect?)]()
-            for item in windows where item.role == kAXWindowRole {
+            for item in windows {
+                guard !cancelled() else { return empty }
+                guard item.role == kAXWindowRole else { continue }
                 let sub = item.subrole
                 let name = item.name
                 let rect = item.rect
@@ -203,6 +215,7 @@ final class Catalog {
             let originals = Set(visible.map { WindowMenu.titleKey($0.1) })
             if !menuKeys.isSubset(of:originals) || menu.count > originals.count {
                 for i in visible.indices where !menuKeys.contains(WindowMenu.titleKey(visible[i].1)) {
+                    guard !cancelled() else { return empty }
                     let (item,name,_) = visible[i]
                     let server:String? = nil
                     var marked = [String]()
@@ -256,17 +269,20 @@ final class Catalog {
             }
 
             for (window,title,bounds) in visible {
+                guard !cancelled() else { return empty }
                 let entries = menu.indices.filter { menuTitles[$0] == title }
                 let only = entries.count <= 1 && visible.filter { $0.1 == title }.count == 1
                 add(window,only ? entries.first.map { menu[$0] } : nil,title,bounds,only)
             }
             var counts = Dictionary(grouping:visible,by:{ $0.1 }).mapValues(\.count)
             for (item,title) in zip(menu,menuTitles) {
+                guard !cancelled() else { return empty }
                 if counts[title,default:0] > 0 { counts[title,default:0] -= 1;continue }
                 add(nil,item,title,nil,menuTitles.filter { $0 == title }.count == 1)
             }
             // A missing AX row is not a request to activate its old window. Keep
             // live handles only for identity across a disappearing/rebuilt menu.
+            guard !cancelled() else { return empty }
             let ids = Set(records.map(\.id))
             for id in ids { missingSince[id] = nil }
             let absent = previous.filter { record in

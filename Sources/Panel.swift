@@ -33,6 +33,9 @@ struct Card: Identifiable {
 }
 
 final class PickerState: ObservableObject {
+    @Published var applications: ApplicationBar?
+    var selectApp: (String)->Void = { _ in }
+    var stepApp: (Int)->Void = { _ in }
     @Published var cards: [Card] = []
     @Published var selected: WindowID?
     @Published var hover: WindowID?
@@ -122,6 +125,21 @@ struct PickerBody: View {
     }
 
     var body: some View {
+        Group {
+            if let bar = model.applications { applicationPicker(bar) }
+            else { windowPicker }
+        }
+        .padding(12)
+        .frame(width:model.size.width,height:model.size.height)
+        .foregroundStyle(p.text)
+        .background { surface }
+        .clipShape(RoundedRectangle(cornerRadius:18,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:18,style:.continuous).strokeBorder(p.text.opacity(strong ? 0.62:0.13)))
+        .scaleEffect(entered || !moves ? 1:0.94,anchor:model.anchor)
+        .onAppear { withAnimation(moves ? .easeOut(duration:0.14):nil) { entered = true } }
+    }
+
+    var windowPicker: some View {
         VStack(spacing:8) {
             HStack(spacing:8) {
                 if let icon = model.icon {
@@ -142,14 +160,6 @@ struct PickerBody: View {
             }
             .frame(width:max(1,model.size.width-24),height:max(1,model.size.height-60))
         }
-        .padding(12)
-        .frame(width:model.size.width,height:model.size.height)
-        .foregroundStyle(p.text)
-        .background { surface }
-        .clipShape(RoundedRectangle(cornerRadius:18,style:.continuous))
-        .overlay(RoundedRectangle(cornerRadius:18,style:.continuous).strokeBorder(p.text.opacity(strong ? 0.62:0.13)))
-        .scaleEffect(entered || !moves ? 1:0.94,anchor:model.anchor)
-        .onAppear { withAnimation(moves ? .easeOut(duration:0.14):nil) { entered = true } }
     }
 
     var content: some View {
@@ -410,6 +420,10 @@ final class PickerPanel {
         let images = profile.style != .list && CGPreflightScreenCaptureAccess()
         model.layout = PickerLayout(profile:profile,count:candidates.count,available:area.size,
             edge:anchor?.edge,images:images)
+        populate(candidates,selection:selection)
+    }
+
+    func populate(_ candidates:[Candidate],selection:WindowID?) {
         model.selected = selection
         let counts = Dictionary(grouping:candidates,by:\.title).mapValues(\.count)
         var used = [String:Int]()
@@ -418,7 +432,7 @@ final class PickerPanel {
             let title = counts[entry.title,default:1] > 1 ? "\(entry.title)  ·  \(used[entry.title]!)" : entry.title
             return Card(id:entry.id,title:title,status:entry.status,current:entry.selected,enabled:entry.selectable,
                 canClose:entry.closeButton != nil,
-                loading:entry.selectable && model.style != .list && images)
+                loading:entry.selectable && model.style != .list)
         }
         thumbnails.begin(candidates,model:model)
     }
@@ -448,7 +462,12 @@ final class PickerPanel {
         }
         rect.origin.x = min(max(area.minX,rect.minX),area.maxX-size.width).rounded()
         rect.origin.y = min(max(area.minY,rect.minY),area.maxY-size.height).rounded()
-        panel.appearance = options.theme == .system ? nil : NSAppearance(named:options.theme == .dark ? .darkAqua:.aqua)
+        show(rect)
+    }
+
+    func show(_ rect:CGRect) {
+        let theme = model.options.theme
+        panel.appearance = theme == .system ? nil : NSAppearance(named:theme == .dark ? .darkAqua:.aqua)
         let host = PickerHost(rootView:PickerBody(model:model))
         host.sizingOptions = []
         panel.contentView = host
@@ -459,12 +478,19 @@ final class PickerPanel {
 
     func announce() {
         announcement?.cancel()
-        guard shown, NSWorkspace.shared.isVoiceOverEnabled, let id = model.selected else { return }
+        guard shown, NSWorkspace.shared.isVoiceOverEnabled else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.shown, self.model.selected == id,
-                  let item = self.model.cards.first(where:{ $0.id == id }) else { return }
+            guard let self, self.shown else { return }
+            let description:String
+            if let id = self.model.selected, let item = self.model.cards.first(where:{ $0.id == id }) {
+                description = self.model.announcement(item)
+            } else if let apps = self.model.applications {
+                let hint = !apps.inWindows && !self.model.cards.isEmpty ?
+                    tr(". Стрелка вниз для выбора окна.",". Press Down to choose a window.") : ""
+                description = apps.announcement + hint
+            } else { return }
             NSAccessibility.post(element:self.panel,notification:.announcementRequested,
-                userInfo:[.announcement:self.model.announcement(item),.priority:NSAccessibilityPriorityLevel.high.rawValue])
+                userInfo:[.announcement:description,.priority:NSAccessibilityPriorityLevel.high.rawValue])
         }
         announcement = work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.09,execute:work)
@@ -479,5 +505,8 @@ final class PickerPanel {
         panel.contentView = nil
         model.cards = []
         model.selected = nil
+        model.applications = nil
+        model.icon = nil
+        model.name = ""
     }
 }

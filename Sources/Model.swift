@@ -82,6 +82,9 @@ struct Options: Codable, Equatable {
     var glass = false
     var motion = true
     var shortcut = Shortcut()
+    // Existing profiles keep their original keyboard shortcuts on upgrade.
+    var switchApps: Bool?
+    var switchesApps: Bool { keyboard.enabled && switchApps == true }
     var excluded = [String:Set<Invocation>]()
     var onboarded = false
     func allows(_ source: Invocation, _ bundle: String) -> Bool {

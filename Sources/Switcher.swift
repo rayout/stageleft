@@ -23,6 +23,9 @@ final class Switcher {
     private var closeRequest: DispatchWorkItem?
     private var version = 0
     private var session: Selection<WindowID>?
+    private var history = ApplicationHistory()
+    private var applications: ApplicationSelection?
+    private var appScan: DispatchWorkItem?
     private var entries = [Candidate]()
     private var source: Invocation?
     private var anchor: Anchor?
@@ -42,11 +45,21 @@ final class Switcher {
                   self.prefs.value.allows(.keyboard,bundle) else { return false }
             return self.eligible || self.activation.canReturn(to:bundle)
         }
+        keyboard.acceptApps = { [weak self] in
+            guard let self, self.isRunning, self.prefs.value.switchesApps,
+                  let app = self.front, app.isActive, let bundle = app.bundleIdentifier else { return false }
+            return self.history.accepts(bundle)
+        }
         keyboard.send = { [weak self] in self?.receive($0) }
         keyboard.failed = { [weak self] in self?.notice(tr("Перехват отключён системой","Keyboard filter disabled")) }
         picker.model.click = { [weak self] id in self?.choose(id) }
         picker.model.close = { [weak self] id in self?.close(id) }
-        picker.model.advance = { [weak self] delta in self?.move(delta) }
+        picker.model.advance = { [weak self] delta in
+            if self?.applications != nil { self?.navigateApplications(.window(delta)) }
+            else { self?.move(delta) }
+        }
+        picker.model.selectApp = { [weak self] id in self?.changeApplication { $0.focus(id) } }
+        picker.model.stepApp = { [weak self] in self?.navigateApplications(.application($0)) }
         activation.error = { [weak self] message in self?.notice(message) }
         activation.finished = { [weak self] in self?.refreshFront() }
         observer.onChange = { [weak self] in self?.focusEvent($0) }
@@ -57,6 +70,7 @@ final class Switcher {
     var isRunning: Bool { prefs.value.onboarded && !paused && !suspended && !locked }
 
     func start() {
+        locked = (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool == true
         let center = NSWorkspace.shared.notificationCenter
         func watch(_ name: Notification.Name, _ action:@escaping (Switcher,Notification)->Void) {
             watched.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] note in
@@ -76,13 +90,24 @@ final class Switcher {
             guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             me.catalog.forget(app.processIdentifier)
             me.picker.thumbnails.sources.forget(app.processIdentifier)
-            if app == me.sessionOwner { me.cancel() }
+            if app == me.sessionOwner || me.applications.flatMap({ me.history.apps[$0.app] }) == app {
+                me.cancel()
+            }
+            me.refreshHistory()
+            if let id = app.bundleIdentifier, me.applications != nil, me.history.apps[id] == nil {
+                if me.applications?.app == id { me.cancel() }
+                else {
+                    me.applications?.forget(id)
+                    if me.picker.shown { me.showApplications() }
+                }
+            }
             if app.bundleIdentifier == "com.apple.dock" {
                 if me.dockBusy { me.cancel() }
                 me.dock.stop()
             }
         }
         watch(NSWorkspace.didLaunchApplicationNotification) { me,n in
+            me.refreshHistory()
             if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                 app.bundleIdentifier == "com.apple.dock", me.isRunning, me.prefs.value.dock.enabled,
                 Access.allowed("com.apple.dock") { me.dock.start(me) }
@@ -132,7 +157,11 @@ final class Switcher {
         if let clickWatch { NSEvent.removeMonitor(clickWatch);self.clickWatch = nil }
         if let localWatch { NSEvent.removeMonitor(localWatch);self.localWatch = nil }
         if isRunning && settings.keyboard.enabled && AXIsProcessTrusted() {
-            if !keyboard.start(settings.shortcut) { notice(tr("Сочетание недоступно","Shortcut unavailable")) }
+            if !keyboard.start(settings.shortcut,applications:settings.switchesApps) {
+                notice(tr("Сочетание недоступно","Shortcut unavailable"))
+            } else if settings.switchesApps && !keyboard.switchesApps {
+                notice(tr("⌥Tab занято. Переключение окон работает.","⌥Tab is in use. Window switching is available."))
+            }
         } else { keyboard.stop() }
         picker.thumbnails.sources.reset()
         if isRunning && (keyboard.enabled || (settings.dock.enabled && Access.allowed("com.apple.dock"))) {
@@ -158,6 +187,7 @@ final class Switcher {
         focusRevision &+= 1
         let app = NSWorkspace.shared.frontmostApplication
         front = app
+        refreshHistory()
         guard isRunning, let app, app.processIdentifier != getpid(), let bundle = app.bundleIdentifier,
             app.activationPolicy == .regular, Access.allowed(bundle) else { observer.stop();return }
         if (prefs.value.allows(.keyboard,bundle) && keyboard.enabled) ||
@@ -189,13 +219,16 @@ final class Switcher {
         }
     }
 
-    func cancel() {
+    func cancel(keepingFilter:Bool = false) {
         permissionCheck?.invalidate()
         permissionCheck = nil
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor); self.escapeMonitor = nil }
         if dockBusy { dock.suppress() }
         version &+= 1
-        keyboard.resetSelection()
+        if !keepingFilter { keyboard.resetSelection() }
+        appScan?.cancel()
+        appScan = nil
+        applications = nil
         session?.cancel()
         session = nil
         source = nil
@@ -208,12 +241,17 @@ final class Switcher {
         released = false
         reveal = false
         returnAction = nil
-        if picker.shown || !picker.model.cards.isEmpty { picker.hide() }
+        if picker.shown || !picker.model.cards.isEmpty || picker.model.applications != nil { picker.hide() }
     }
 
     private func receive(_ command:KeyCommand) {
         switch command {
+        case .application(let delta):
+            if applications == nil || released { beginApplications(delta) }
+            else { navigateApplications(command) }
+        case .window: navigateApplications(command)
         case .step(let delta):
+            if applications != nil { cancel(keepingFilter:true) }
             if source != .keyboard {
                 if activation.busy {
                     guard let next = activation.returnAction() else { return }
@@ -223,7 +261,7 @@ final class Switcher {
                     return
                 }
                 guard let front else { return }
-                if source == .dock { cancelKeepingFilter() }
+                if source == .dock { cancel(keepingFilter:true) }
                 begin(front,anchor:nil,step:delta)
             } else if returnAction != nil {
                 return
@@ -237,6 +275,7 @@ final class Switcher {
                 if session != nil { move(delta); showIfNeeded() }
             }
         case .finish:
+            if applications != nil { confirmApplication();return }
             if let action = returnAction { cancel();action();return }
             guard source == .keyboard else { return }
             released = true
@@ -244,24 +283,10 @@ final class Switcher {
         case .cancel: cancel()
         case .arrow(let key):
             guard source == .keyboard else { return }
+            if applications != nil { navigateApplications(command);return }
             reveal = true
             if session != nil { showIfNeeded(); navigate(key) } else { arrows.append(key) }
         }
-    }
-
-    private func cancelKeepingFilter() {
-        permissionCheck?.invalidate()
-        permissionCheck = nil
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor);self.escapeMonitor = nil }
-        dock.suppress()
-        version &+= 1
-        session = nil
-        source = nil
-        sessionOwner = nil
-        anchor = nil
-        entries.removeAll()
-        origin = nil
-        if picker.shown || !picker.model.cards.isEmpty { picker.hide() }
     }
 
     func hover(_ app:NSRunningApplication, at anchor:Anchor,preparing:Bool = false) {
@@ -354,12 +379,16 @@ final class Switcher {
         let timer = Timer(timeInterval:0.65,repeats:true) { [weak self] _ in
             guard let self, self.picker.shown, let app = self.sessionOwner,
                   let bundle = app.bundleIdentifier, !app.isTerminated else { self?.cancel(); return }
-            if !Access.allowed(bundle) || (self.dockBusy && !Access.allowed("com.apple.dock")) ||
+            let lostAccess = self.applications.map { choice in
+                self.picker.model.applications?.status == .ready && !Access.allowed(choice.app)
+            } ?? !Access.allowed(bundle)
+            if lostAccess || (self.dockBusy && !Access.allowed("com.apple.dock")) ||
                 (self.picker.model.style != .list && !CGPreflightScreenCaptureAccess()) {
                 self.configure()
                 return
             }
-            if app.processIdentifier != self.observer.pid || self.entries.contains(where:{ $0.id.pid != app.processIdentifier }) {
+            if !self.entries.isEmpty && (app.processIdentifier != self.observer.pid ||
+                self.entries.contains(where:{ $0.id.pid != app.processIdentifier })) {
                 self.checkOpenWindows()
             }
         }
@@ -385,13 +414,19 @@ final class Switcher {
     }
 
     private func choose(_ id:WindowID) {
+        if let apps = applications {
+            guard apps.windows?.order.contains(id) == true else { return }
+            openApplicationWindow(id)
+            return
+        }
         guard session?.order.contains(id) == true else { return }
         session?.highlight(id)
         confirm()
     }
 
     private func close(_ id:WindowID) {
-        guard isRunning, picker.shown, let source, session?.order.contains(id) == true,
+        let windows = applications?.windows ?? session
+        guard isRunning, picker.shown, let source, windows?.order.contains(id) == true,
               let entry = entries.first(where:{ $0.id == id }), let target = entry.handle,
               let button = entry.closeButton, let bundle = entry.app.bundleIdentifier,
               prefs.value.allows(source,bundle) else { return }
@@ -425,6 +460,7 @@ final class Switcher {
     private func checkOpenWindows() {
         let snapshot = entries
         let token = version
+        let appRevision = applications?.revision
         catalog.queue.async { [weak self] in
             let closed = snapshot.filter { entry in
                 if entry.app.isTerminated || entry.handle?.isValid == false { return true }
@@ -433,13 +469,145 @@ final class Switcher {
                 return WindowMenu.unique(entry.rawTitle,in:app)?.matches(menu) != true
             }.map(\.id)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.version == token else { return }
-                for id in closed { self.session?.remove(id) }
+                guard let self, self.version == token, self.applications?.revision == appRevision,
+                      !closed.isEmpty else { return }
+                for id in closed {
+                    self.session?.remove(id)
+                    self.applications?.remove(id)
+                }
                 if self.session?.open == false { self.cancel();return }
+                self.entries.removeAll { closed.contains($0.id) }
                 if let hover = self.picker.model.hover, closed.contains(hover) { self.picker.model.clearPointer() }
                 self.picker.model.cards.removeAll { closed.contains($0.id) }
-                self.picker.model.selected = self.session?.chosen
+                self.picker.model.selected = self.applications?.windows?.chosen ?? self.session?.chosen
             }
         }
+    }
+}
+
+extension Switcher {
+    private func refreshHistory() {
+        let empty = history.apps.isEmpty
+        history.refresh(active:front,options:prefs.value,enabled:isRunning && keyboard.switchesApps)
+        guard empty, !history.apps.isEmpty else { return }
+        let token = history.seed
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let order = ApplicationHistory.visibleOwners()
+            DispatchQueue.main.async { [weak self] in self?.history.seedOrder(order,token:token) }
+        }
+    }
+
+    private func beginApplications(_ delta:Int) {
+        guard isRunning, prefs.value.switchesApps, let front, front.isActive,
+              let id = front.bundleIdentifier, let selection = history.selection(active:id,delta:delta)
+        else { cancel(); return }
+        cancel(keepingFilter:true)
+        activation.cancel()
+        source = .keyboard
+        sessionOwner = front
+        applications = selection
+        let token = version
+        DispatchQueue.main.asyncAfter(deadline:.now()+prefs.value.keyboard.delay/1000) { [weak self] in
+            guard let self, self.version == token, !self.released, !self.picker.shown else { return }
+            self.showApplications()
+        }
+    }
+
+    private func changeApplication(_ update:(inout ApplicationSelection)->Void) {
+        guard var current = applications, !released else { return }
+        update(&current)
+        if current.app != applications?.app {
+            appScan?.cancel()
+            appScan = nil
+            entries.removeAll()
+        }
+        applications = current
+        showApplications()
+    }
+
+    private func navigateApplications(_ command:KeyCommand) {
+        changeApplication { $0.navigate(command) }
+    }
+
+    private func showApplications() {
+        guard let choice = applications, isRunning, !released else { return }
+        picker.peek.hide()
+        let visible = picker.shown
+        guard picker.showApplications(choice,apps:history.apps,options:prefs.value) else { cancel(); return }
+        picker.model.selected = choice.windows?.chosen
+        if !visible { watchPanel() }
+        guard choice.windows == nil, appScan == nil, let app = history.apps[choice.app] else { return }
+        let token = version
+        let revision = choice.revision
+        let style = picker.model.style
+        // Stop an in-progress scan between AX calls as soon as the user
+        // tabs away. A stale request must not hold up the next application.
+        weak var scan: DispatchWorkItem?
+        let request = DispatchWorkItem { [weak self] in
+            guard let self, let scan, !scan.isCancelled else { return }
+            let allowed = !app.isTerminated && Access.allowed(choice.app)
+            let snapshot = allowed ? self.catalog.scan(app,forPicker:style,cancelled:{ scan.isCancelled }) :
+                Snapshot(windows:[],current:nil)
+            guard !scan.isCancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.version == token, self.isRunning, self.applications?.revision == revision,
+                      self.history.apps[choice.app] == app, !app.isTerminated else { return }
+                self.appScan = nil
+                self.entries = snapshot.windows.filter(\.selectable)
+                guard self.applications?.load(self.entries.map(\.id),revision:revision) == true else { return }
+                if self.released {
+                    if self.keyboard.awaitingWindow { self.confirmApplication() }
+                    else { self.cancel() }
+                    return
+                }
+                self.picker.model.applications?.status = allowed ? .ready:.blocked
+                self.picker.populate(self.entries,selection:self.applications?.windows?.chosen)
+                self.picker.announce()
+            }
+        }
+        scan = request
+        appScan = request
+        // Coalesce rapid Tab presses. A deliberate window selection has priority.
+        if visible && !choice.inWindows { catalog.queue.asyncAfter(deadline:.now()+0.045,execute:request) }
+        else { catalog.queue.async(execute:request) }
+    }
+
+    private func confirmApplication() {
+        guard let choice = applications, isRunning, sessionOwner?.isActive == true,
+              let app = history.apps[choice.app], !app.isTerminated,
+              prefs.value.allows(.keyboard,choice.app) else { cancel();return }
+        switch choice.target {
+        case .application:
+            cancel()
+            if !history.activate(choice.app) {
+                notice(tr("Не удалось открыть приложение","Could not switch to the app"))
+            }
+        case .window(let id):
+            openApplicationWindow(id)
+        case .waiting:
+            // A slow app must not steal focus long after the keys were released.
+            guard !released else { return }
+            released = true
+            keyboard.waitForWindow()
+            guard keyboard.awaitingWindow else { cancel();return }
+            permissionCheck?.invalidate()
+            picker.hide()
+            let token = version
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.75) { [weak self] in
+                guard let self, self.version == token, self.released else { return }
+                let timedOut = self.keyboard.awaitingWindow
+                self.cancel()
+                if timedOut { self.notice(tr("Приложение не ответило вовремя","The app did not respond in time")) }
+            }
+        case .unavailable: cancel()
+        }
+    }
+
+    private func openApplicationWindow(_ id:WindowID) {
+        guard isRunning, sessionOwner?.isActive == true, let bundle = applications?.app,
+              prefs.value.allows(.keyboard,bundle), let target = entries.first(where:{ $0.id == id }),
+              target.app.bundleIdentifier == bundle, !target.app.isTerminated else { cancel();return }
+        cancel()
+        activation.open(target,from:nil)
     }
 }

@@ -1,55 +1,77 @@
 import AppKit
 import Carbon.HIToolbox
 
-enum KeyCommand {
-    case step(Int), arrow(UInt16), finish, cancel
+enum KeyCommand: Equatable {
+    case step(Int), application(Int), window(Int), arrow(UInt16), finish, cancel
 }
 
 // The filter returns immediately. It never asks another application for its windows.
 struct KeyFilter {
     var shortcut = Shortcut()
-    private(set) var selecting = false
+    var applications = false
+    private enum Mode { case windows, applications }
+    private var mode: Mode?
+    var selecting: Bool { mode != nil }
     private var swallowed = Set<UInt16>()
 
     mutating func clear() {
-        selecting = false
+        cancel()
         swallowed.removeAll()
     }
 
-    mutating func cancel() { selecting = false }
+    mutating func cancel() { mode = nil }
+
+    func appShortcut(_ key: UInt16,_ flags: UInt64) -> Bool {
+        applications && key == 48 && flags & Shortcut.mask & ~Shortcut.shift == Shortcut.option
+    }
 
     mutating func handle(type: CGEventType, key: UInt16, flags: UInt64, repeatKey: Bool,
                          eligible: Bool) -> (Bool, KeyCommand?) {
         if type == .keyUp { return (swallowed.remove(key) != nil, nil) }
         if type == .flagsChanged {
-            if selecting && flags & shortcut.modifiers == 0 {
-                selecting = false
+            let held = mode == .applications ? Shortcut.option : shortcut.modifiers
+            if selecting && flags & held == 0 {
+                cancel()
                 return (false,.finish)
             }
             return (false,nil)
         }
         guard type == .keyDown else { return (false,nil) }
         if repeatKey, swallowed.contains(key) { return (true,nil) }
-        if shortcut.matches(key,flags), (selecting || eligible), !repeatKey {
+        let delta = flags & Shortcut.shift == 0 ? 1 : -1
+        let nestedTab = mode == .applications && key == 48 &&
+            flags & Shortcut.mask & ~Shortcut.shift == Shortcut.option | Shortcut.command
+        if (appShortcut(key,flags) || nestedTab), mode == .applications || (mode == nil && eligible), !repeatKey {
             swallowed.insert(key)
-            selecting = true
-            return (true,.step(flags & Shortcut.shift == 0 ? 1 : -1))
+            mode = .applications
+            return (true,.application(delta))
+        }
+        // Option holds the whole session. Command can come and go without
+        // committing, including on keyboards where grave types a different glyph.
+        if mode == .applications, key == 50, flags & Shortcut.option != 0, flags & Shortcut.control == 0, !repeatKey {
+            swallowed.insert(key)
+            return (true,.window(delta))
+        }
+        if mode != .applications, shortcut.matches(key,flags), (selecting || eligible), !repeatKey {
+            swallowed.insert(key)
+            mode = .windows
+            return (true,.step(delta))
         }
         guard selecting else { return (false,nil) }
         switch key {
         case 53:
             swallowed.insert(key)
-            selecting = false
+            cancel()
             return (true,.cancel)
         case 36,76:
             swallowed.insert(key)
-            selecting = false
+            cancel()
             return (true,.finish)
         case 123...126:
             swallowed.insert(key)
             return (true,.arrow(key))
         default:
-            selecting = false
+            cancel()
             return (false,.cancel)
         }
     }
@@ -58,33 +80,56 @@ struct KeyFilter {
 final class Keyboard {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    private var filter = KeyFilter()
+    private var filter: KeyFilter
     private var generation = 0
+    private var secureInput = false
     var enabled: Bool {
         guard let tap, CFMachPortIsValid(tap) else { return false }
         return CGEvent.tapIsEnabled(tap:tap)
     }
     var selecting: Bool { filter.selecting }
+    var switchesApps: Bool { enabled && filter.applications }
+    var recording = false
+    // The tap may receive a new key before the main queue processes the
+    // previous release. Only an ordinal is needed, never the typed character.
+    private var inputRevision = 0
+    private var delivering: Int?
+    private var pendingWindow: Int?
+    var awaitingWindow: Bool { pendingWindow == inputRevision }
     var accept: () -> Bool = { false }
+    var acceptApps: () -> Bool = { false }
     var send: (KeyCommand) -> Void = { _ in }
     var failed: () -> Void = {}
 
-    func resetSelection() { filter.cancel() }
+    init(filter:KeyFilter = KeyFilter()) { self.filter = filter }
+
+    func waitForWindow() {
+        pendingWindow = delivering ?? inputRevision
+    }
+
+    func resetSelection() {
+        pendingWindow = nil
+        if let delivering, delivering != inputRevision { return }
+        filter.cancel()
+    }
     func stop() {
         generation &+= 1
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes) }
         if let tap { CFMachPortInvalidate(tap) }
         source = nil
         tap = nil
+        secureInput = false
+        pendingWindow = nil
         filter.clear()
     }
 
     @discardableResult
-    func start(_ shortcut: Shortcut) -> Bool {
-        if enabled && filter.shortcut == shortcut { return true }
+    func start(_ shortcut: Shortcut, applications:Bool = false) -> Bool {
+        if enabled && filter.shortcut == shortcut && applications == filter.applications { return true }
         stop()
         guard shortcut.valid, !ShortcutConflict.unavailable(shortcut) else { return false }
         filter.shortcut = shortcut
+        filter.applications = applications && !ShortcutConflict.appSwitcherUnavailable()
         let bits = [CGEventType.keyDown,.keyUp,.flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let callback: CGEventTapCallBack = { _,type,event,info in
             guard let info else { return Unmanaged.passUnretained(event) }
@@ -109,24 +154,39 @@ final class Keyboard {
             return false
         }
         if IsSecureEventInputEnabled() {
-            if filter.selecting { filter.clear(); send(.cancel) }
+            guard !secureInput else { return false }
+            secureInput = true
+            generation &+= 1
+            pendingWindow = nil
+            filter.clear()
+            send(.cancel)
             return false
         }
+        secureInput = false
         let code = UInt16(truncatingIfNeeded:event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags.rawValue
         return route(type, code, flags, repeatKey:event.getIntegerValueField(.keyboardEventAutorepeat) != 0,deferred:true)
     }
 
     func route(_ type: CGEventType, _ code: UInt16, _ flags: UInt64, repeatKey: Bool = false,deferred:Bool = false) -> Bool {
-        if !filter.selecting && type == .keyDown && code != filter.shortcut.key { return false }
-        let eligible = type == .keyDown && filter.shortcut.matches(code,flags) && accept()
+        if type == .keyDown && !repeatKey { inputRevision &+= 1 }
+        var eligible = false
+        if type == .keyDown && !filter.selecting && !recording && !repeatKey {
+            if filter.appShortcut(code,flags) { eligible = acceptApps() }
+            else if filter.shortcut.matches(code,flags) { eligible = accept() }
+            else { return false }
+        }
         let (consume,command) = filter.handle(type:type,key:code,flags:flags,
             repeatKey:repeatKey,eligible:eligible)
         if let command {
             if deferred {
-                let token = generation
+                let token = generation, revision = inputRevision
                 DispatchQueue.main.async { [weak self] in
-                    if self?.generation == token { self?.send(command) }
+                    guard let self, self.generation == token else { return }
+                    let previous = self.delivering
+                    self.delivering = revision
+                    defer { self.delivering = previous }
+                    self.send(command)
                 }
             } else { send(command) }
         }

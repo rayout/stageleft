@@ -13,6 +13,31 @@ struct PickerLayout: Equatable {
     let size: CGSize
     let capacity: Int
 
+    // Keep the frame still while the selected app's window count changes.
+    // The title, application rail and hints occupy 172 points including padding.
+    static let applicationHeader: CGFloat = 172
+    init(applications profile:Profile, available:CGSize, images:Bool) {
+        let level = min(2,max(0,profile.size))
+        let width = min(max(1,available.width-Self.margin),CGFloat(192+level*52)*3+Self.gap*2)
+        let height = max(1,available.height-Self.applicationHeader)
+        let list = !images || profile.style == .list || width < 176 || height < 130
+        columns = 1
+        style = list ? .list:.strip
+        vertical = list
+        if list {
+            tile = CGSize(width:width,height:CGFloat(32+level*7))
+            capacity = min(4,max(1,Int((height+4)/(tile.height+4))))
+            size = CGSize(width:width+Self.margin,
+                          height:min(height,(tile.height+4)*CGFloat(capacity)-4)+Self.applicationHeader)
+        } else {
+            let desired = CGFloat(192+level*52)
+            capacity = min(3,max(1,Int((width+Self.gap)/(desired*0.8+Self.gap))))
+            let w = min(desired,floor((width+Self.gap)/CGFloat(capacity))-Self.gap)
+            tile = CGSize(width:w,height:min(height,round(w*0.60)+50))
+            size = CGSize(width:width+Self.margin,height:tile.height+Self.applicationHeader)
+        }
+    }
+
     func visibleRange(selected:Int, count:Int) -> Range<Int> {
         let start = min(max(0,selected-capacity/2),max(0,count-capacity))
         return start..<min(count,start+capacity)

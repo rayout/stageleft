@@ -53,6 +53,7 @@ struct Render {
             let prefix = theme.rawValue+"-"
             try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+"welcome")
             options.keyboard.enabled = true
+            options.switchApps = true
             options.onboarded = true
             prefs.value = options
             settings.page = .general
@@ -73,6 +74,29 @@ struct Render {
                 try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+page.rawValue)
             }
             settings.access = .init()
+            let apps = ["com.apple.Safari","com.apple.Terminal","com.apple.mail","com.apple.finder",
+                        "com.apple.Notes","com.apple.iCal","com.apple.Preview","com.apple.Maps"]
+            let names = ["Safari","Terminal","Mail","Finder","Notes","Calendar","Preview","Maps"]
+            for mode in ["apps","windows","list","small","many","empty","blocked"] {
+                let picker = PickerState()
+                let area = CGSize(width:mode == "small" ? 350:1024,height:mode == "small" ? 320:700)
+                options.keyboard.style = mode == "list" ? .list:.strip
+                let quantity = mode == "many" ? 14 : mode == "small" ? 1:3
+                Demo.fill(picker,options:options,source:.keyboard,count:quantity,area:area)
+                picker.layout = PickerLayout(applications:options.keyboard,available:area,images:true)
+                let windows = ["windows","list","many"].contains(mode)
+                picker.selected = windows ? picker.cards[mode == "many" ? 9:1].id:nil
+                if mode == "empty" || mode == "blocked" { picker.cards = [] }
+                picker.applications = ApplicationBar(order:apps,selected:"com.apple.finder",width:picker.size.width,
+                    inWindows:windows,status:mode == "blocked" ? .blocked:.ready) { bundle in
+                    let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle).map {
+                        NSWorkspace.shared.icon(forFile:$0.path)
+                    }
+                    return .init(id:bundle,name:names[apps.firstIndex(of:bundle)!],icon:icon)
+                }
+                guard picker.applications?.selected.name == "Finder" else { exit(8) }
+                try save(PickerBody(model:picker),picker.size.width,picker.size.height,prefix+"switch-"+mode)
+            }
             for style in Presentation.allCases {
                 options.dock.style = style
                 options.keyboard.style = style

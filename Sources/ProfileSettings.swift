@@ -23,6 +23,14 @@ extension SettingsView {
                         }.help(tr("Вернуть ⌘ + \u{60}","Restore ⌘ + \u{60}"))
                     }
                 }
+                rule()
+                row(tr("Приложения по ⌥Tab","Switch apps with ⌥Tab"),
+                    tr("Удерживайте ⌥ для просмотра. Нажмите ⌘ \u{60} или ↓ для выбора окна. Отпустите ⌥, чтобы открыть его.",
+                       "Hold ⌥ to preview. Press ⌘ \u{60} or ↓ to choose a window. Release ⌥ to open it.")) {
+                    toggle(Binding(get:{ prefs.value.switchApps == true },set:{ prefs.value.switchApps = $0 }),
+                           name:tr("Приложения по ⌥Tab","Switch apps with ⌥Tab"))
+                        .disabled(!profile.wrappedValue.enabled)
+                }
             } else {
                 row(tr("Наведение в системном Dock","Hover over the macOS Dock"),
                     tr("Щелчок по значку по-прежнему обрабатывает Dock.","The Dock still handles clicks on icons.")) {

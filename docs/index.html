@@ -64,7 +64,7 @@
           Watch demo <span>0:32</span>
         </a>
       </div>
-      <p class="version">v0.1.9 <span>·</span> macOS 14+ <span>·</span> Apple silicon &amp; Intel</p>
+      <p class="version">v0.2.1 <span>·</span> macOS 14+ <span>·</span> Apple silicon &amp; Intel</p>
     </div>
     <figure class="tour" aria-label="Try the window picker">
       <div class="orbit" aria-hidden="true">
@@ -104,6 +104,7 @@
     </div>
     <dl class="keys">
       <div><dt>Previous window</dt><dd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
+      <div><dt>Choose an app</dt><dd><kbd>⌥</kbd><kbd>Tab</kbd></dd></div>
       <div><dt>Cycle backwards</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
       <div><dt>Move between windows</dt><dd><kbd>←</kbd><kbd>→</kbd></dd></div>
       <div><dt>Switch to selection</dt><dd><kbd>Return</kbd></dd></div>
@@ -113,12 +114,12 @@
   <section class="wrap" id="get">
     <div class="install pair">
       <div>
-        <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Preview 0.1.9</p>
+        <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Preview 0.2.1</p>
         <h2>Get StageLeft</h2>
         <p>For macOS Sonoma 14 or later.<br>Universal build for Apple silicon and Intel.</p>
         <div class="formats">
-          <a class="cta" href="https://github.com/rayout/stageleft/releases/download/v0.1.9/StageLeft-0.1.9-universal.dmg"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>Download DMG</a>
-          <a class="text-link" href="https://github.com/rayout/stageleft/releases/download/v0.1.9/StageLeft-0.1.9-universal.zip"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>ZIP</a>
+          <a class="cta" href="https://github.com/rayout/stageleft/releases/download/v0.2.1/StageLeft-0.2.1-universal.dmg"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>Download DMG</a>
+          <a class="text-link" href="https://github.com/rayout/stageleft/releases/download/v0.2.1/StageLeft-0.2.1-universal.zip"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>ZIP</a>
         </div>
       </div>
       <div class="steps">
@@ -160,6 +161,11 @@
         <p>Previews stay in memory and are released when the picker closes. StageLeft doesn’t record audio or send images to a server. You can exclude individual apps in Settings.</p>
       </details>
       <details>
+        <summary>How do I pick a window in another app?</summary>
+        <p>In Keyboard, turn on “Switch windows with keys”, then “Switch apps with ⌥Tab”. Hold ⌥ and press Tab to choose an app. Press ↓ or ⌘ + &#96;, pick a window with the arrow keys, then release ⌥.</p>
+        <p><img src="assets/switch-apps.png" alt="StageLeft shows Finder with the second of three windows selected." width="1544" height="736" loading="lazy"></p>
+      </details>
+      <details>
         <summary>What happens to ⌘ Tab?</summary>
         <p>⌘ Tab still switches apps. If you enable Keyboard, StageLeft handles the standard ⌘ + &#96; shortcut for windows in one app. You can change this shortcut.</p>
       </details>
@@ -184,7 +190,7 @@
 <footer class="wrap">
   <a class="brand" href="#top" aria-label="StageLeft home"><img src="assets/stageleft.png" width="50" height="50" alt="">StageLeft</a>
   <nav aria-label="Footer">
-    <a href="https://github.com/rayout/stageleft/releases/tag/v0.1.9">Release notes <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+    <a href="https://github.com/rayout/stageleft/releases/tag/v0.2.1">Release notes <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
     <a href="https://github.com/rayout/stageleft/issues">Report an issue <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
   </nav>
 </footer>

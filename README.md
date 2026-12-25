@@ -2,13 +2,13 @@
 
 Preview an app’s windows in the Dock and switch between them with the keyboard.
 
-[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.1.9) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
+[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.2.1) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
 
 ![Three sample windows in the StageLeft picker above the Dock](docs/assets/previews.jpg)
 
 ## Get started
 
-1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.1.9/StageLeft-0.1.9-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.1.9/StageLeft-0.1.9-universal.zip). Move StageLeft to Applications and open it.
+1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.2.1/StageLeft-0.2.1-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.2.1/StageLeft-0.2.1-universal.zip). Move StageLeft to Applications and open it.
 2. Enable the Dock, keyboard switching or both. Choose **Set up access…** to let StageLeft read and focus windows through Accessibility. Where macOS offers access per app, include the apps you want to switch and the system Dock for hover.
 3. Allow Screen Recording for thumbnails, or use the window list with titles alone. Return to StageLeft and check access. If macOS asks you to relaunch the app, open the same copy again.
 
@@ -18,6 +18,7 @@ The download targets macOS 14 or later and includes Apple silicon and Intel bina
 
 - **From the Dock** — hover over an app icon and click a thumbnail. Pause on a thumbnail for 0.4 seconds to see a larger snapshot. Moving away dismisses it without changing focus or rearranging the windows. You can move diagonally from the icon to the picker.
 - **From the keyboard** — turn on Keyboard to let StageLeft handle <kbd>⌘</kbd> + <kbd>&#96;</kbd>. Tap to return to the last window. Hold ⌘ and press the grave key again to cycle. Use Shift to reverse direction or the arrows to select. Release ⌘ or press Return to switch. Escape cancels. ⌘ Tab keeps switching apps.
+- **Choose an app.** In Keyboard, turn on “Switch windows with keys”, then “Switch apps with ⌥Tab”. Hold ⌥ and press Tab to choose an app. Press ↓ or ⌘ + &#96;, pick a window with the arrow keys, then release ⌥.
 - **Close one window** — click the red close button when available. The app handles its usual save prompt.
 - **Customize** — set independent layouts, sizes, hover previews and delays for Dock and Keyboard. Choose Strip, Grid, Fan, Stack or List. You can reassign the shortcut and exclude individual apps.
 
