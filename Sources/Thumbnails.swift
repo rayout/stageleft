@@ -82,10 +82,13 @@ final class Thumbnails {
             self.display(id,visible:visible)
         }
         let initial = model.layout.visibleRange(selected:model.position,count:model.cards.count)
-        for item in model.cards[initial] where item.enabled { display(item.id,visible:true) }
+        // Collect the whole range before filling the three slots. The
+        // keyboard selection can be at the far end of this range.
+        for item in model.cards[initial] where item.enabled { display(item.id,visible:true,batch:true) }
+        pump()
     }
 
-    private func display(_ id:WindowID,visible onScreen:Bool) {
+    private func display(_ id:WindowID,visible onScreen:Bool,batch:Bool = false) {
         guard let model, model.cards.contains(where:{ $0.id == id && $0.enabled }) else { return }
         if onScreen {
             visible.insert(id)
@@ -100,7 +103,7 @@ final class Thumbnails {
             wanted.removeAll { $0 == id }
             onUnavailable(id)
         }
-        pump()
+        if !batch { pump() }
     }
 
     // Validate saved cards separately from the three live capture slots.
@@ -171,7 +174,8 @@ final class Thumbnails {
         guard let source = sources.visibleSource(for:id),source.owningApplication?.processID == id.pid,
               !WindowPerspective.projected(source.frame.size,original:entry.bounds?.size) else { return nil }
         captureCount += 1
-        result = try? await (capture ?? Self.snapshot)(source,pixels,entry.bounds?.size)
+        let read = capture ?? { try await Self.snapshot($0,$1,$2) }
+        result = try? await read(source,pixels,entry.bounds?.size)
         guard !Task.isCancelled,stamp == revision,canPreview(id) else { return nil }
         return result
     }
@@ -184,8 +188,11 @@ final class Thumbnails {
 
 
     @MainActor private func image(for entry:Candidate,pixels:Int) async throws -> ImageResult? {
+        // The providers check screen access on their worker before and after
+        // each read. Do not serialize a second preflight per tile ahead of
+        // the key-release handler. Delivery still checks permission below.
         guard let bundle = entry.app.bundleIdentifier, !entry.app.isTerminated,
-              Access.allowed(bundle),CGPreflightScreenCaptureAccess() else { return nil }
+              Access.allowed(bundle) else { return nil }
         try Task.checkCancellation()
         do {
             if let frame = try await liveImage(for:entry,pixels:pixels,bundle:bundle) {
@@ -219,26 +226,48 @@ final class Thumbnails {
 
 
     @MainActor private func systemFrame(for entry:Candidate,pixels:Int,bundle:String,includeAll:Bool) async throws -> CGImage? {
-        guard let source = try await sources.window(for:entry.id,among:candidates,includeAll:includeAll)
+        guard var source = try await sources.window(for:entry.id,among:candidates,includeAll:includeAll)
         else { return nil }
         for delay in [UInt64(0),100_000_000,230_000_000] {
-            if delay > 0 { try await Task.sleep(nanoseconds:delay) }
+            if delay > 0 {
+                try await Task.sleep(nanoseconds:delay)
+                try Task.checkCancellation()
+                if sources.invalidateReuse(entry.id,source:source) {
+                    guard visible.contains(entry.id),let next = try await sources.window(for:entry.id,
+                        among:candidates,includeAll:includeAll) else { return nil }
+                    source = next
+                }
+            }
             try Task.checkCancellation()
             guard visible.contains(entry.id), model?.cards.contains(where:{ $0.id == entry.id }) == true,
-                  !entry.app.isTerminated,Access.allowed(bundle),CGPreflightScreenCaptureAccess() else { return nil }
+                  !entry.app.isTerminated,Access.allowed(bundle) else { return nil }
+            // The default snapshot verifies sharing, owner and screen access
+            // on both sides of the actual read, outside the UI actor.
+            if capture != nil && !CGPreflightScreenCaptureAccess() { return nil }
             captureCount += 1
             do {
-                if let frame = try await (capture ?? Self.snapshot)(source,pixels,entry.bounds?.size) { return frame }
+                let ordinary = delay == 0 && !entry.fullScreen && !entry.minimized && !entry.isOtherSpace
+                let read = capture ?? { try await Self.snapshot($0,$1,$2,ordinaryCard:ordinary) }
+                if let frame = try await read(source,pixels,entry.bounds?.size) { return frame }
             } catch { if !Self.retryable(error) { throw error } }
         }
         return nil
+    }
+
+    // Decide when a slot actually opens, so a pointer that has already
+    // moved on cannot promote the previous card. Never interrupt a read
+    // that's already in progress or let a fourth one run in parallel.
+    private func dequeue(_ model:PickerState) -> WindowID {
+        if let hover = model.hover,let i = wanted.firstIndex(of:hover) { return wanted.remove(at:i) }
+        if let selected = model.selected,let i = wanted.firstIndex(of:selected) { return wanted.remove(at:i) }
+        return wanted.removeFirst()
     }
 
     private func pump() {
         guard let model else { return }
         let stamp = revision
         while requests.count < 3, !wanted.isEmpty {
-            let id = wanted.removeFirst()
+            let id = dequeue(model)
             guard visible.contains(id), !completed.contains(id), requests[id] == nil,
                   let entry = candidates.first(where:{ $0.id == id }) else { continue }
             let pixels = maxPixels
@@ -317,7 +346,8 @@ final class Thumbnails {
         return config
     }
 
-    static func snapshot(_ window: SCWindow,_ pixels:Int,_ original:CGSize? = nil) async throws -> CGImage? {
+    static func snapshot(_ window: SCWindow,_ pixels:Int,_ original:CGSize? = nil,
+                         ordinaryCard:Bool = false) async throws -> CGImage? {
         guard WindowSources.canRead(window) else { throw CancellationError() }
         let surface = window.frame.size
         let projected = window.isOnScreen && WindowPerspective.projected(surface,original:original)
@@ -326,7 +356,9 @@ final class Thumbnails {
         let native = max(1,Int((max(surface.width,surface.height)*CGFloat(filter.pointPixelScale)).rounded()))
         let config = configuration(for:surface,pixels:min(native,pixels))
         let image:CGImage
-        if #available(macOS 26,*) {
+        // captureImage has steadier latency for ordinary on-screen cards.
+        // Keep the clipping-aware path for other surfaces, detail and retries.
+        if #available(macOS 26,*), !ordinaryCard || !window.isOnScreen || projected {
             // An off-Space full-screen window can reject the stream configuration
             // (-3811) while the single-screenshot API returns its complete image.
             let options = SCScreenshotConfiguration()

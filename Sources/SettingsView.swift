@@ -58,7 +58,7 @@ struct SettingsView: View {
             Image(nsImage:Brand.icon).resizable().frame(width:43,height:43)
             VStack(alignment:.leading,spacing:4) {
                 Text("StageLeft").font(.system(size:20,weight:.bold,design:.rounded))
-                Text((Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.3") + "  ·  Preview")
+                Text(updates.installed.isEmpty ? "Preview":updates.installed + "  ·  Preview")
                     .font(.system(size:11,weight:.medium)).foregroundStyle(muted)
             }
         }

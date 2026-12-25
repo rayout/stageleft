@@ -41,6 +41,12 @@ $(BUNDLE)/_CodeSignature/CodeResources: $(OUT)/StageLeft $(OUT)/StageLeft.icns A
 $(OUT)/%: Tests/%.swift $(SOURCES) Makefile | $(OUT)
 	$(SWIFT) $(SOURCES) "$<" -o "$@"
 
+# Compile the fixture and its probes in one file. This lets test extensions
+# seed the switcher without installing a global keyboard or mouse monitor.
+$(OUT)/PreviewBench: $(SOURCES) Tests/Support/PreviewBench.swift Makefile | $(OUT)
+	@for source in $(filter %.swift,$^); do cat "$$source"; echo; done | \
+	    $(SWIFT) -O -whole-module-optimization -module-name PreviewBench - -o "$@"
+
 test: $(OUT)/CoreTests
 	./$(OUT)/CoreTests
 
@@ -72,9 +78,12 @@ film-proof: build/MakeFilm
 	./build/MakeFilm --proof
 	./build/MakeFilm --proof --ru
 
-.PHONY: universal dmg
+.PHONY: universal dmg release
 universal:
 	bash Tools/Release.sh
 
 dmg:
 	bash Tools/Release.sh --dmg
+
+release:
+	bash Tools/Release.sh --release

@@ -170,20 +170,29 @@ extension PickerBody {
 }
 
 extension PickerPanel {
-    func showApplications(_ selection:ApplicationSelection,apps:[String:NSRunningApplication],options:Options) -> Bool {
+    func showApplications(_ selection:ApplicationSelection,apps:[String:NSRunningApplication],options:Options,
+                          preparing:Bool = false) -> Bool {
         guard let screen = panel.isVisible ? panel.screen:Displays.pointer else { return false }
         let area = PickerLayout.area(in:screen.visibleFrame,icon:nil,edge:nil)
         guard area.width >= 300, area.height >= 228 else { return false }
         let profile = options.keyboard
+        let previous = model.applications
+        let changed = previous?.selected.id != selection.app
         if !shown {
+            // While the first images are in flight there is nothing to expose.
+            // Keep the prepared layout. Every delivery still rechecks access.
+            let emptyPreparation = !changed && model.cards.allSatisfy { $0.image == nil }
+            let images = profile.style != .list && (emptyPreparation || CGPreflightScreenCaptureAccess())
+            let layout = PickerLayout(applications:profile,available:area.size,images:images)
+            if preparing && layout.style == .list { return false }
+            // A prepared rail has not been shown yet. Recheck both grants on
+            // reveal. Never briefly expose frames after access was revoked.
+            if !changed && (!images || !Access.allowed(selection.app)) { return false }
             model.options = options
             model.profile = profile
             model.edge = nil
-            let images = profile.style != .list && CGPreflightScreenCaptureAccess()
-            model.layout = PickerLayout(applications:profile,available:area.size,images:images)
+            model.layout = layout
         }
-        let previous = model.applications
-        let changed = previous?.selected.id != selection.app
         let bar = ApplicationBar(order:selection.order,selected:selection.app,width:model.size.width,
             inWindows:selection.inWindows,status:changed ? .loading : previous?.status ?? .loading) { id in
             guard let app = apps[id], !app.isTerminated else { return nil }
@@ -201,6 +210,7 @@ extension PickerPanel {
             model.name = bar.selected.name
         }
         model.applications = bar
+        if preparing { return true }
         if shown { announce() }
         else {
             let size = model.size

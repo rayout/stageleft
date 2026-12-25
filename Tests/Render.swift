@@ -15,7 +15,7 @@ struct Render {
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
         let prefs = Preferences(defaults:defaults)
-        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.3"))
+        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.4"))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:870,height:736),
             styleMask:[.borderless],backing:.buffered,defer:false)
         window.isOpaque = false
@@ -51,6 +51,20 @@ struct Render {
             options.theme = theme
             prefs.value = options
             let prefix = theme.rawValue+"-"
+            if args.contains("--access") {
+                options.onboarded = true
+                prefs.value = options
+                settings.access = .init()
+                try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"access-collapsed")
+                settings.showingAccessHelp = true
+                try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"access-recovery")
+                settings.access = .init(control:true,finder:.allowed,dock:.allowed,full:true)
+                settings.showingAccessHelp = true
+                try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"access-images")
+                settings.access.images = true
+                try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"access-ok")
+                continue
+            }
             try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+"welcome")
             var titles = options
             titles.setPreviews(false)
@@ -82,9 +96,9 @@ struct Render {
                 settings.page = page
                 try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+page.rawValue)
             }
-            defaults.set("v0.2.4",forKey:"releaseTag")
+            defaults.set("v0.2.5",forKey:"releaseTag")
             defaults.set(Date(timeIntervalSince1970:1798106400),forKey:"releaseCheckedAt")
-            let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.3"))
+            let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.4"))
             sample.access = settings.access
             sample.page = .updates
             try save(SettingsView(model:sample,prefs:prefs),790,555,prefix+"updates-available")

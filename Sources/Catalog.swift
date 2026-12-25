@@ -211,12 +211,14 @@ final class Catalog {
             }
             var records = [Candidate]()
             guard !cancelled() else { return empty }
-            var menu = WindowMenu.items(of:ax)
+            var menu = WindowMenu.items(of:ax,cancelled:cancelled)
+            guard !cancelled() else { return empty }
             if menu.isEmpty, previous.contains(where:{ $0.menu != nil }) {
                 // During a full-screen transition AppKit can momentarily expose
                 // neither the Window menu nor the windows from the previous Space.
                 Thread.sleep(forTimeInterval:0.035)
-                menu = WindowMenu.items(of:ax)
+                guard !cancelled() else { return empty }
+                menu = WindowMenu.items(of:ax,cancelled:cancelled)
             }
             guard !cancelled() else { return empty }
             var names = [String]()

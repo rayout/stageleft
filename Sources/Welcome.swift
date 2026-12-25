@@ -179,6 +179,11 @@ extension SettingsView {
                             else { Text(tr("Недоступно","Unavailable")).foregroundStyle(muted) }
                         }
                     }
+                    let help = model.access.recovery(for:prefs.value)
+                    if help.windows || help.images {
+                        rule()
+                        accessHelp(windows:help.windows,images:help.images)
+                    }
                 } else {
                     row(tr("Доступ не нужен","No access needed"),
                         tr("Включите Dock или клавиатуру, чтобы настроить доступ.","Enable Dock or Keyboard to set up access."),
@@ -186,6 +191,33 @@ extension SettingsView {
                 }
             }
         }
+    }
+
+    private func accessHelp(windows:Bool,images:Bool) -> some View {
+        DisclosureGroup(isExpanded:$model.showingAccessHelp) {
+            VStack(alignment:.leading,spacing:10) {
+                Text(tr("После обновления StageLeft доступ иногда остаётся у старой версии. Если он уже включён, удалите только StageLeft из нужного списка кнопкой «−». Нажмите «+», добавьте текущую копию из «Программ» и перезапустите StageLeft.",
+                        "After an update, macOS may still list the old version. If access is already on, use “−” to remove only StageLeft from the affected list. Use “+” to add the current copy from Applications, then reopen StageLeft."))
+                    .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:16) { recoveryLinks(windows:windows,images:images) }.fixedSize()
+                    VStack(alignment:.leading,spacing:8) { recoveryLinks(windows:windows,images:images) }
+                }
+                .buttonStyle(.plain).foregroundStyle(p.tint).fontWeight(.medium)
+            }
+            .padding(.top,6).frame(maxWidth:.infinity,alignment:.leading)
+        } label: {
+            Text(tr("Доступ уже включён?","Already allowed access?"))
+                .foregroundStyle(p.tint).fontWeight(.medium)
+        }
+        .font(.system(size:12)).padding(.vertical,12)
+        .onDisappear { model.showingAccessHelp = false }
+    }
+
+    @ViewBuilder private func recoveryLinks(windows:Bool,images:Bool) -> some View {
+        if windows { Button(tr("Управление окнами","Window control")) { model.openPrivacy() } }
+        if images { Button(tr("Запись экрана","Screen Recording")) { model.openPrivacy(images:true) } }
+        Button(tr("Показать StageLeft в Finder","Show StageLeft in Finder")) { model.revealStageLeft() }
     }
 
     private var allowed: some View {

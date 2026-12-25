@@ -2,6 +2,21 @@
 # Assemble in the build directory. This script never installs the app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+case "${1:-}" in
+    --release)
+        # Pin the certificate and the public bundle ID across releases. A
+        # missing signing key must stop packaging before any output changes.
+        signer=0DE21F851DB00F8EB5E70547B59747547A08ADB3
+        appID=io.github.rayout.stageleft
+        requirement="identifier \"$appID\" and certificate leaf = H\"$signer\""
+        if ! security find-identity -p codesigning | awk -v id="$signer" '$2 == id { found=1 } END { exit !found }'; then
+            echo "StageLeft release signing identity unavailable" >&2
+            exit 1
+        fi
+        ;;
+    --dmg|"") ;;
+    *) echo "Usage: $0 [--dmg|--release]" >&2; exit 2 ;;
+esac
 dest=build/distribution
 mkdir -p "$dest"
 temp="$(mktemp -d "$PWD/build/release.XXXXXX")"
@@ -26,16 +41,24 @@ if strings "$binary" | grep -E 'SLSHWCaptureWindowList|_AXUIElementGetWindow|Pri
     echo "Unexpected local capture code" >&2
     exit 1
 fi
-codesign --force --sign - --timestamp=none "$app"
-codesign --verify --strict --all-architectures "$app"
+verify=(--verify --strict --all-architectures)
+if [[ "${1:-}" == "--release" ]]; then
+    [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == "$appID" ]]
+    codesign --force --timestamp=none --sign "$signer" --identifier "$appID" \
+        "-r=designated => $requirement" "$app"
+    verify+=("-R=$requirement")
+else
+    codesign --force --sign - --timestamp=none "$app"
+fi
+codesign "${verify[@]}" "$app"
 version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
 base="StageLeft-$version-universal"
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$temp/$base.zip"
 ditto -x -k "$temp/$base.zip" "$temp/check"
-codesign --verify --strict --all-architectures "$temp/check/StageLeft.app"
+codesign "${verify[@]}" "$temp/check/StageLeft.app"
 diff -qr "$app" "$temp/check/StageLeft.app"
 cp "$temp/$base.zip" "$dest/"
-if [[ "${1:-}" == "--dmg" ]]; then
+if [[ "${1:-}" == "--dmg" || "${1:-}" == "--release" ]]; then
     xcrun swiftc -swift-version 5 -parse-as-library -module-cache-path build/swift-cache Tools/Installer.swift -o build/MakeInstaller
     ./build/MakeInstaller "$temp" "$version"
     python3 -m dmgbuild -s Tools/dmg-settings.py -D "app=$app" \

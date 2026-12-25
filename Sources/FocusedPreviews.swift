@@ -7,7 +7,7 @@ final class FocusedPreviews {
     typealias Preview = (image:CGImage,date:Date,preferSaved:Bool)
     private struct Entry {
         let window:Window
-        let image:CGImage
+        let pixels:PreviewPixels
         let date = Date()
         let initial:Bool
     }
@@ -19,6 +19,7 @@ final class FocusedPreviews {
     private var checkIndex = 0
     var preparing:Bool { startup != nil }
     private var entries = [CGWindowID:Entry]()
+    private var recent = [CGWindowID]()
     // A cached card should not wait in the capture queue behind live frames.
     // Only metadata queries run on this actor.
     private let verifier = PreviewCapture()
@@ -115,8 +116,13 @@ final class FocusedPreviews {
         if let previous = entries.first(where:{ $0.key != window.id && $0.value.window.matches(window.target) }) {
             discard(previous.key)
         }
-        let entry = Entry(window:window,image:image,initial:initial)
+        let entry = Entry(window:window,pixels:PreviewPixels(image),initial:initial)
         entries[window.id] = entry
+        // Keep the four latest captures immediately readable for quick
+        // back-and-forth switches. Older entries keep their full resolution.
+        recent.removeAll { $0 == window.id }
+        recent.append(window.id)
+        if recent.count > 4 { entries[recent.removeFirst()]?.pixels.compact() }
         updated?(window,image,entry.date)
         observeClosure(window.owner)
     }
@@ -199,9 +205,11 @@ final class FocusedPreviews {
         guard !Task.isCancelled, let entry = entries[id], entry.window.matches(target) else { return nil }
         guard state != .invalid, permitted(window.owner,initial:entry.initial) else { discard(id); return nil }
         if hiddenOnly && state == .visible && !candidate.minimized { return nil }
+        guard let image = await entry.pixels.read(), !Task.isCancelled,
+              entries[id]?.pixels === entry.pixels else { return nil }
         let preferSaved = candidate.isOtherSpace || candidate.minimized || (state == .hidden &&
-            (!entry.initial || max(entry.image.width,entry.image.height) >= 420))
-        return (entry.image,entry.date,preferSaved)
+            (!entry.initial || max(image.width,image.height) >= 420))
+        return (image,entry.date,preferSaved)
     }
 
     private func observeClosure(_ app:NSRunningApplication) {
@@ -250,6 +258,7 @@ final class FocusedPreviews {
 
     private func discard(_ id:CGWindowID) {
         guard let entry = entries.removeValue(forKey:id) else { return }
+        recent.removeAll { $0 == id }
         let pid = entry.window.owner.processIdentifier
         if current?.id == id { current = nil; sampling?.cancel() }
         if !entries.values.contains(where:{ $0.window.owner.processIdentifier == pid }) {

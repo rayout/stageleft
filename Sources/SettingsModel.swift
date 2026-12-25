@@ -55,6 +55,13 @@ struct AccessState: Equatable {
         return result
     }
 
+    // An unresponsive target or a missing per-app grant doesn't mean the
+    // whole Accessibility entry is stale. Never suggest replacing it then.
+    func recovery(for options:Options) -> (windows:Bool,images:Bool) {
+        guard options.onboarded,options.keyboard.enabled || options.dock.enabled else { return (false,false) }
+        return (!control && !hasWindowTarget,options.requestsImages && !images)
+    }
+
     // Selecting an app replaces the suggested Finder grant. Dock is a
     // separate target only when hover is enabled and still needs access.
     func requestTargets(for options:Options, selected:[String]? = nil) -> [String] {
@@ -111,6 +118,7 @@ final class SettingsModel: ObservableObject {
     let engine: Switcher
     @Published var page = SectionID.general
     @Published var access = AccessState()
+    @Published var showingAccessHelp = false
     @Published var paused = false
     @Published var login = SMAppService.Status.notRegistered
     @Published var message = ""
@@ -236,6 +244,10 @@ final class SettingsModel: ObservableObject {
         guard let url = running?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.apple.dock"),
               Bundle(url:url)?.bundleIdentifier == "com.apple.dock" else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func revealStageLeft() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
     func askImages() {

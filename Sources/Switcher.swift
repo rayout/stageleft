@@ -25,7 +25,7 @@ final class Switcher {
     private var session: Selection<WindowID>?
     private var history = ApplicationHistory()
     private var applications: ApplicationSelection?
-    private var appScan: DispatchWorkItem?
+    private var pendingScan: DispatchWorkItem?
     private var entries = [Candidate]()
     private var source: Invocation?
     private var anchor: Anchor?
@@ -140,7 +140,10 @@ final class Switcher {
 
     @objc func lock() { locked = true; configure() }
     @objc private func unlock() { locked = false; configure() }
-    @objc private func screenChanged() { cancel() }
+    @objc private func screenChanged() {
+        cancel()
+        picker.thumbnails.sources.reset()
+    }
 
     func stop() {
         paused = true
@@ -237,8 +240,8 @@ final class Switcher {
         if dockBusy { dock.suppress() }
         version &+= 1
         if !keepingFilter { keyboard.resetSelection() }
-        appScan?.cancel()
-        appScan = nil
+        pendingScan?.cancel()
+        pendingScan = nil
         applications = nil
         session?.cancel()
         session = nil
@@ -337,14 +340,32 @@ final class Switcher {
             }
         }
         let style = anchor == nil ? prefs.value.keyboard.style : prefs.value.dock.style
-        catalog.queue.async { [weak self] in
-            guard let self else { return }
-            let snapshot = self.catalog.scan(app,forPicker:style)
-            DispatchQueue.main.async {
-                guard self.version == token else { return }
-                self.load(snapshot)
+        scan(app,style:style) { me,snapshot,_ in me.load(snapshot) }
+    }
+
+    // One foreground request for Dock, window switching or the application
+    // rail. Cancel before queuing the next one and between slow AX calls.
+    private func scan(_ app:NSRunningApplication,style:Presentation,delay:Double = 0,
+                      reply:@escaping (Switcher,Snapshot,Bool)->Void) {
+        pendingScan?.cancel()
+        let token = version
+        weak var job:DispatchWorkItem?
+        let request = DispatchWorkItem { [weak self] in
+            guard let self,let job,!job.isCancelled else { return }
+            let allowed = !app.isTerminated && app.bundleIdentifier.map(Access.allowed) == true
+            let snapshot = allowed ? self.catalog.scan(app,forPicker:style,cancelled:{ job.isCancelled }) :
+                Snapshot(windows:[],current:nil)
+            guard !job.isCancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.version == token,self.pendingScan === job else { return }
+                self.pendingScan = nil
+                reply(self,snapshot,allowed)
             }
         }
+        job = request
+        pendingScan = request
+        if delay > 0 { catalog.queue.asyncAfter(deadline:.now()+delay,execute:request) }
+        else { catalog.queue.async(execute:request) }
     }
 
     private func load(_ snapshot: Snapshot) {
@@ -518,7 +539,20 @@ extension Switcher {
         sessionOwner = front
         applications = selection
         let token = version
-        DispatchQueue.main.asyncAfter(deadline:.now()+prefs.value.keyboard.delay/1000) { [weak self] in
+        let delay = prefs.value.keyboard.delay
+        let start = DispatchTime.now()
+        // A tap does no window work. During a hold prepare only the current
+        // choice, leaving the user's reveal deadline and modifier unchanged.
+        if delay >= 100 && prefs.value.keyboard.style != .list {
+            let prepare = max(80,delay-210)
+            DispatchQueue.main.asyncAfter(deadline:start+prepare/1000) { [weak self] in
+                guard let self,self.version == token,!self.released,!self.picker.shown,
+                      self.sessionOwner?.isActive == true,self.applications?.app == selection.app,
+                      self.prefs.value.allows(.keyboard,selection.app),Access.allowed(selection.app) else { return }
+                self.showApplications(preparing:true)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline:start+delay/1000) { [weak self] in
             guard let self, self.version == token, !self.released, !self.picker.shown else { return }
             self.showApplications()
         }
@@ -528,8 +562,8 @@ extension Switcher {
         guard var current = applications, !released else { return }
         update(&current)
         if current.app != applications?.app {
-            appScan?.cancel()
-            appScan = nil
+            pendingScan?.cancel()
+            pendingScan = nil
             entries.removeAll()
         }
         applications = current
@@ -540,47 +574,33 @@ extension Switcher {
         changeApplication { $0.navigate(command) }
     }
 
-    private func showApplications() {
+    private func showApplications(preparing:Bool = false) {
         guard let choice = applications, isRunning, !released else { return }
         picker.peek.hide()
         let visible = picker.shown
-        guard picker.showApplications(choice,apps:history.apps,options:prefs.value) else { cancel(); return }
-        picker.model.selected = choice.windows?.chosen
-        if !visible { watchPanel() }
-        guard choice.windows == nil, appScan == nil, let app = history.apps[choice.app] else { return }
-        let token = version
-        let revision = choice.revision
-        let style = picker.model.style
-        // Stop an in-progress scan between AX calls as soon as the user
-        // tabs away. A stale request must not hold up the next application.
-        weak var scan: DispatchWorkItem?
-        let request = DispatchWorkItem { [weak self] in
-            guard let self, let scan, !scan.isCancelled else { return }
-            let allowed = !app.isTerminated && Access.allowed(choice.app)
-            let snapshot = allowed ? self.catalog.scan(app,forPicker:style,cancelled:{ scan.isCancelled }) :
-                Snapshot(windows:[],current:nil)
-            guard !scan.isCancelled else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.version == token, self.isRunning, self.applications?.revision == revision,
-                      self.history.apps[choice.app] == app, !app.isTerminated else { return }
-                self.appScan = nil
-                self.entries = snapshot.windows.filter(\.selectable)
-                guard self.applications?.load(self.entries.map(\.id),revision:revision) == true else { return }
-                if self.released {
-                    if self.keyboard.awaitingWindow { self.confirmApplication() }
-                    else { self.cancel() }
-                    return
-                }
-                self.picker.model.applications?.status = allowed ? .ready:.blocked
-                self.picker.populate(self.entries,selection:self.applications?.windows?.chosen)
-                self.picker.announce()
-            }
+        guard picker.showApplications(choice,apps:history.apps,options:prefs.value,preparing:preparing) else {
+            if !preparing { cancel() }
+            return
         }
-        scan = request
-        appScan = request
+        picker.model.selected = choice.windows?.chosen
+        if !visible && !preparing { watchPanel() }
+        guard choice.windows == nil, pendingScan == nil, let app = history.apps[choice.app] else { return }
+        let revision = choice.revision
         // Coalesce rapid Tab presses. A deliberate window selection has priority.
-        if visible && !choice.inWindows { catalog.queue.asyncAfter(deadline:.now()+0.045,execute:request) }
-        else { catalog.queue.async(execute:request) }
+        scan(app,style:picker.model.style,delay:visible && !choice.inWindows ? 0.045:0) { me,snapshot,allowed in
+            guard me.isRunning,me.applications?.revision == revision,
+                  me.history.apps[choice.app] == app,!app.isTerminated else { return }
+            me.entries = snapshot.windows.filter(\.selectable)
+            guard me.applications?.load(me.entries.map(\.id),revision:revision) == true else { return }
+            if me.released {
+                if me.keyboard.awaitingWindow { me.confirmApplication() }
+                else { me.cancel() }
+                return
+            }
+            me.picker.model.applications?.status = allowed ? .ready:.blocked
+            me.picker.populate(me.entries,selection:me.applications?.windows?.chosen)
+            me.picker.announce()
+        }
     }
 
     private func confirmApplication() {

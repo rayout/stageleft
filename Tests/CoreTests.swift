@@ -778,7 +778,33 @@ struct CoreTests {
         Checks.check(cancelling.status != .checking && checker().available == nil && requests == 5)
     }
 
+    static func checkAccessRecovery() {
+        var options = Options()
+        var state = AccessState()
+        Checks.check(state.recovery(for:options) == (false,false))
+        options.onboarded = true
+        Checks.check(state.recovery(for:options) == (true,true))
+        options.setPreviews(false)
+        Checks.check(state.recovery(for:options) == (true,false))
+        options.setPreviews(true)
+        state.control = true
+        state.finder = .allowed
+        state.dock = .refused
+        Checks.check(state.recovery(for:options) == (false,true))
+        state.images = true
+        Checks.check(state.recovery(for:options) == (false,false))
+        state.dock = .unavailable
+        Checks.check(state.recovery(for:options) == (false,false))
+        state.dock = .allowed
+        Checks.check(state.recovery(for:options) == (false,false))
+        options.dock.enabled = false
+        options.keyboard.enabled = false
+        Checks.check(AccessState().recovery(for:options) == (false,false))
+    }
+
     @MainActor static func main() async {
+        checkAccessRecovery()
+        if CommandLine.arguments.contains("--access-recovery") { print("Recovery checks:",Checks.count);return }
         checkQueuedInput()
         checkHistory()
         checkApplicationFlow()
