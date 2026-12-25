@@ -4,6 +4,7 @@ import ScreenCaptureKit
 // One short-lived capture session per open panel.
 final class Thumbnails {
     let sources = WindowSources()
+    let memory = FocusedPreviews()
     private typealias ImageResult = (image:CGImage,date:Date?)
     typealias Capture = @MainActor (SCWindow,Int,CGSize?) async throws -> CGImage?
     private let capture: Capture?
@@ -24,6 +25,27 @@ final class Thumbnails {
 
     init(capture:Capture? = nil) {
         self.capture = capture
+        memory.updated = { [weak self] window,image,date in
+            // Focus and launch can finish after the panel has started a cold
+            // request. Fill the exact card immediately, even after a miss.
+            guard let self,self.capture == nil,let model = self.model,
+                  let candidate = self.candidates.first(where:{ window.matches($0) }),
+                  self.canPreview(candidate.id),
+                  let i = model.cards.firstIndex(where:{ $0.id == candidate.id && $0.enabled }) else { return }
+            if let live = model.cards[i].image,model.cards[i].rememberedAt == nil,
+               !model.layout.preferSaved(live:live.size,saved:CGSize(width:image.width,height:image.height)) { return }
+            model.cards[i].rememberedAt = date
+            model.cards[i].image = NSImage(cgImage:image,size:.zero)
+            self.onReady(candidate.id)
+        }
+        memory.removed = { [weak self] window in
+            guard let self, let model = self.model,
+                  let target = self.candidates.first(where:{ window.matches($0) }),
+                  let i = model.cards.firstIndex(where:{ $0.id == target.id && $0.rememberedAt != nil }) else { return }
+            model.cards[i].image = nil
+            model.cards[i].rememberedAt = nil
+            self.onUnavailable(target.id)
+        }
     }
 
     func clear() {
@@ -48,7 +70,7 @@ final class Thumbnails {
         guard model.style != .list else { return }
         self.candidates = candidates
         self.model = model
-        maxPixels = [420,550,680][model.profile.size]
+        maxPixels = model.layout.previewPixels
         let stamp = revision
         // A disappearing view from the previous presentation can have the
         // same WindowID. Never let it cancel a newly visible card.
@@ -81,10 +103,19 @@ final class Thumbnails {
 
     // At most one extra still, only for the already visible card. Do not warm
     // other apps, search all Spaces, or keep the larger image after hover.
-    @MainActor func detail(for id:WindowID,pixels:Int) async -> CGImage? {
+    @MainActor func detail(for id:WindowID,pixels:Int,rememberedAt:Date? = nil) async -> CGImage? {
         guard !Task.isCancelled,canPreview(id),let entry = candidates.first(where:{ $0.id == id }),
-              !entry.minimized,!entry.app.isHidden,!entry.isOtherSpace else { return nil }
+              !entry.isOtherSpace else { return nil }
         let stamp = revision
+        if let rememberedAt {
+            // Revalidate the exact cached window. Never activate it or try
+            // to take a second, larger screenshot of a hidden surface.
+            guard capture == nil,let saved = await memory.preview(entry,hiddenOnly:true),
+                  saved.date == rememberedAt,!Task.isCancelled,stamp == revision,canPreview(id)
+            else { return nil }
+            return saved.image
+        }
+        guard !entry.minimized,!entry.app.isHidden else { return nil }
         let result:CGImage?
         guard let source = sources.visibleSource(for:id),source.owningApplication?.processID == id.pid,
               !WindowPerspective.projected(source.frame.size,original:entry.bounds?.size) else { return nil }
@@ -104,10 +135,40 @@ final class Thumbnails {
     @MainActor private func image(for entry:Candidate,pixels:Int) async throws -> ImageResult? {
         guard let bundle = entry.app.bundleIdentifier, !entry.app.isTerminated,
               Access.allowed(bundle),CGPreflightScreenCaptureAccess() else { return nil }
+        if capture == nil, let saved = await memory.preview(entry,hiddenOnly:false) {
+            if saved.preferSaved { return (saved.image,saved.date) }
+            // A launch snapshot can be old. Make it available immediately
+            // with its timestamp, then replace it with a fresh hover image.
+            if !Task.isCancelled,visible.contains(entry.id),let model,
+               let index = model.cards.firstIndex(where:{ $0.id == entry.id }) {
+                model.cards[index].rememberedAt = saved.date
+                model.cards[index].image = NSImage(cgImage:saved.image,size:.zero)
+                onReady(entry.id)
+            }
+        }
+        try Task.checkCancellation()
         do {
-            if let frame = try await liveImage(for:entry,pixels:pixels,bundle:bundle) { return (frame,nil) }
+            if let frame = try await liveImage(for:entry,pixels:pixels,bundle:bundle) {
+                // Focus may finish or the app may move into the strip while
+                // this request is in flight. Validate the latest entry again.
+                if capture == nil, max(frame.width,frame.height) < pixels,
+                   let model,let saved = await memory.preview(entry,hiddenOnly:false),
+                   model.layout.preferSaved(live:CGSize(width:frame.width,height:frame.height),
+                                            saved:CGSize(width:saved.image.width,height:saved.image.height)) {
+                    return (saved.image,saved.date)
+                }
+                return (frame,nil)
+            }
         } catch {
+            // A transient WindowServer error must not erase a verified
+            // snapshot. Recheck sharing and identity before retaining it.
+            if !Task.isCancelled,capture == nil,let saved = await memory.preview(entry,hiddenOnly:false) {
+                return (saved.image,saved.date)
+            }
             throw error
+        }
+        if capture == nil, let saved = await memory.preview(entry,hiddenOnly:false) {
+            return (saved.image,saved.date)
         }
         return nil
     }

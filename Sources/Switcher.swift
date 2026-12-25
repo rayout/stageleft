@@ -86,10 +86,16 @@ final class Switcher {
             }
             me.refreshFront()
         }
+        watch(NSWorkspace.didDeactivateApplicationNotification) { me,n in
+            if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                me.picker.thumbnails.memory.leave(app.processIdentifier)
+            }
+        }
         watch(NSWorkspace.didTerminateApplicationNotification) { me,n in
             guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             me.catalog.forget(app.processIdentifier)
             me.picker.thumbnails.sources.forget(app.processIdentifier)
+            me.picker.thumbnails.memory.forget(app.processIdentifier)
             if app == me.sessionOwner || me.applications.flatMap({ me.history.apps[$0.app] }) == app {
                 me.cancel()
             }
@@ -150,6 +156,7 @@ final class Switcher {
         cancel()
         activation.cancel()
         let settings = prefs.value
+        picker.thumbnails.memory.configure(settings:settings,running:isRunning)
         let dockEnabled = isRunning && settings.dock.enabled && Access.allowed("com.apple.dock")
         if dockEnabled {
             dock.start(self)
@@ -157,7 +164,7 @@ final class Switcher {
         if let clickWatch { NSEvent.removeMonitor(clickWatch);self.clickWatch = nil }
         if let localWatch { NSEvent.removeMonitor(localWatch);self.localWatch = nil }
         if isRunning && settings.keyboard.enabled && AXIsProcessTrusted() {
-            if !keyboard.start(settings.shortcut,applications:settings.switchesApps) {
+            if !keyboard.start(settings.shortcut,applications:settings.applicationShortcut) {
                 notice(tr("Сочетание недоступно","Shortcut unavailable"))
             } else if settings.switchesApps && !keyboard.switchesApps {
                 notice(tr("⌥Tab занято. Переключение окон работает.","⌥Tab is in use. Window switching is available."))
@@ -188,6 +195,7 @@ final class Switcher {
         let app = NSWorkspace.shared.frontmostApplication
         front = app
         refreshHistory()
+        picker.thumbnails.memory.focus(isRunning ? app : nil)
         guard isRunning, let app, app.processIdentifier != getpid(), let bundle = app.bundleIdentifier,
             app.activationPolicy == .regular, Access.allowed(bundle) else { observer.stop();return }
         if (prefs.value.allows(.keyboard,bundle) && keyboard.enabled) ||
@@ -213,6 +221,8 @@ final class Switcher {
 
     private func focusEvent(_ notification:String) {
         guard isRunning, let front else { return }
+        if notification == kAXFocusedWindowChangedNotification || notification == kAXWindowCreatedNotification ||
+           notification == kAXWindowDeminiaturizedNotification { picker.thumbnails.memory.focus(front) }
         record(front,rescan:notification != kAXFocusedWindowChangedNotification)
         if notification == kAXUIElementDestroyedNotification && source != nil {
             checkOpenWindows()

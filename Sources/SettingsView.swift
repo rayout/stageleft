@@ -5,6 +5,7 @@ import ServiceManagement
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var prefs: Preferences
+    @ObservedObject var updates: UpdateChecker
     @Environment(\.colorScheme) var scheme
     @Environment(\.colorSchemeContrast) var contrast
     @ViewState var reset = false
@@ -12,6 +13,12 @@ struct SettingsView: View {
     var p: Palette { Palette(dark:prefs.value.theme == .system ? scheme == .dark : prefs.value.theme == .dark,accent:prefs.value.accent) }
     var muted: Color { contrast == .increased ? p.text : p.muted }
     var border: Color { p.text.opacity(contrast == .increased ? 0.4:0.09) }
+
+    init(model:SettingsModel,prefs:Preferences) {
+        self.model = model
+        self.prefs = prefs
+        self.updates = model.updates
+    }
 
     var body: some View {
         Group {
@@ -28,16 +35,21 @@ struct SettingsView: View {
         .font(.system(size:13))
         .tint(p.tint)
         .environment(\.colorScheme,prefs.value.theme == .system ? scheme : prefs.value.theme == .dark ? .dark:.light)
-        .onChange(of:model.page) { model.stopRecording() }
+        .onChange(of:model.page) {
+            model.stopRecording()
+            model.acknowledgeUpdateIfVisible()
+        }
+        .onChange(of:updates.unread) { model.acknowledgeUpdateIfVisible() }
         .alert(tr("Сбросить настройки StageLeft?","Reset StageLeft settings?"),isPresented:$reset) {
             Button(tr("Отмена","Cancel"),role:.cancel) {}
             Button(tr("Сбросить","Reset"),role:.destructive) {
                 model.page = .general
+                updates.setAutomatic(false)
                 prefs.value = Options()
             }
         } message: {
-            Text(tr("Исключения и сочетание будут сброшены. Разрешения macOS и запуск при входе сохранятся.",
-                "Exclusions and the shortcut will be reset. macOS permissions and login settings will be kept."))
+            Text(tr("Исключения и сочетание будут сброшены, автоматическая проверка обновлений выключится. Разрешения macOS и запуск при входе сохранятся.",
+                "Exclusions and the shortcut will be reset. Automatic update checks will stop. macOS permissions and login settings will be kept."))
         }
     }
 
@@ -46,7 +58,7 @@ struct SettingsView: View {
             Image(nsImage:Brand.icon).resizable().frame(width:43,height:43)
             VStack(alignment:.leading,spacing:4) {
                 Text("StageLeft").font(.system(size:20,weight:.bold,design:.rounded))
-                Text((Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.1") + "  ·  Preview")
+                Text((Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.2") + "  ·  Preview")
                     .font(.system(size:11,weight:.medium)).foregroundStyle(muted)
             }
         }
@@ -62,6 +74,9 @@ struct SettingsView: View {
                         Image(systemName:section.symbol).frame(width:19)
                         Text(section.title).fontWeight(selected ? .semibold:.regular)
                         Spacer(minLength:0)
+                        if section == .updates && updates.unread {
+                            Circle().fill(p.tint).frame(width:7,height:7).accessibilityHidden(true)
+                        }
                     }
                     .foregroundStyle(selected ? p.tint:p.text)
                     .padding(.horizontal,12)
@@ -71,6 +86,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected:[])
+                .accessibilityValue(section == .updates && updates.unread ? tr("Доступна новая версия","Update available"):"")
             }
             Spacer(minLength:30)
             HStack(spacing:8) {
@@ -128,6 +144,7 @@ struct SettingsView: View {
                 case .keyboard: profile(.keyboard,$prefs.value.keyboard)
                 case .appearance: appearance
                 case .exclusions: exclusions
+                case .updates: updatesPage
                 }
             }
             .padding(.horizontal,28)
@@ -181,6 +198,25 @@ struct SettingsView: View {
             }
         }
         permissions
+        if PreviewCapture.supported || prefs.value.rememberPreviews == true || prefs.value.preloadAtLaunch == true {
+            block {
+                row(tr("Подготовить при запуске","Preload at launch"),
+                    tr("Один снимок каждого доступного окна при включении и запуске StageLeft. Приложения из исключений пропускаются. Кадры хранятся только в памяти до закрытия окна, паузы, блокировки или отзыва доступа.",
+                       "Take one snapshot of each available window when enabled and when StageLeft starts. Excluded apps are skipped. Snapshots stay in memory until the window closes, you pause, lock your Mac or revoke access."),
+                    symbol:"rectangle.stack") {
+                    toggle(Binding(get:{ prefs.value.preloadAtLaunch == true },set:{ prefs.value.preloadAtLaunch = $0 }),
+                        name:tr("Подготовить при запуске","Preload at launch"))
+                }
+                rule()
+                row(tr("Запоминать миниатюры","Remember previews"),
+                    tr("Один снимок при переходе в окно любой программы, кроме исключений, даже с закрытой панелью. Только в памяти до закрытия окна, паузы, блокировки или отзыва доступа.",
+                       "Take one snapshot when you switch to a window, even with the picker closed. Excluded apps are skipped. Snapshots stay in memory until you close the window, pause, lock your Mac or revoke access."),
+                    symbol:"clock") {
+                    toggle(Binding(get:{ prefs.value.rememberPreviews == true },set:{ prefs.value.rememberPreviews = $0 }),
+                        name:tr("Запоминать миниатюры","Remember previews"))
+                }
+            }
+        }
         block {
             row(tr("Вернуть начальные настройки","Restore default settings"),
                 tr("Будут сброшены оба способа выбора и исключения.","Resets both ways to switch and all exclusions.")) {

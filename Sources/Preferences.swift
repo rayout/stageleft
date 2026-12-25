@@ -7,7 +7,7 @@ func tr(_ ru: String, _ en: String) -> String {
 
 final class Preferences: ObservableObject {
     static let key = "StageLeft.preferences.1"
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     var changed: (() -> Void)?
     @Published var value: Options {
         didSet {
@@ -22,6 +22,24 @@ final class Preferences: ObservableObject {
         var stored = defaults.data(forKey:Self.key).flatMap { try? JSONDecoder().decode(Options.self,from:$0) } ?? Options()
         stored.normalize()
         value = stored
+    }
+}
+
+extension AppShortcut {
+    var title: String { self == .off ? tr("Выкл.","Off") : symbol + "Tab" }
+
+    var hint: String {
+        switch self {
+        case .off:
+            return tr("⌘Tab переключает приложения средствами macOS.",
+                      "macOS handles ⌘Tab.")
+        case .option:
+            return tr("Удерживайте ⌥. Для выбора окна нажмите \u{60}, ⌘\u{60} или ↓. ⌘Tab остаётся у macOS.",
+                      "Hold ⌥. Press \u{60}, ⌘\u{60} or ↓ to pick a window. macOS keeps ⌘Tab.")
+        case .command:
+            return tr("Заменяет системный ⌘Tab. Удерживайте ⌘ и нажмите \u{60} или ↓ для выбора окна. Пауза вернёт системный ⌘Tab.",
+                      "Replaces the macOS switcher. Hold ⌘ and press \u{60} or ↓ to pick a window. Pause to restore ⌘Tab.")
+        }
     }
 }
 

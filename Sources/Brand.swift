@@ -67,7 +67,7 @@ enum Brand {
         return true
     }
 
-    static func menuIcon(paused:Bool) -> NSImage {
+    static func menuIcon(paused:Bool,unread:Bool = false) -> NSImage {
         let image = NSImage(size:CGSize(width:22,height:18),flipped:false) { _ in
             NSColor.black.setStroke()
             for i in [2,1,0] {
@@ -91,6 +91,14 @@ enum Brand {
                 line.lineJoinStyle = .round
                 line.lineWidth = 1.4
                 line.stroke()
+            }
+            if unread {
+                let dot = CGRect(x:16,y:12,width:5.5,height:5.5)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSBezierPath(ovalIn:dot.insetBy(dx:-1.5,dy:-1.5)).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                NSBezierPath(ovalIn:dot).fill()
             }
             return true
         }

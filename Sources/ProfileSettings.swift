@@ -6,8 +6,8 @@ extension SettingsView {
         block {
             if source == .keyboard {
                 row(tr("Переключать окна клавишами","Switch windows with keys"),
-                    tr("Заменяет действие сочетания в разрешённых приложениях. ⌘Tab остаётся у macOS.",
-                        "Replaces this shortcut in allowed apps. ⌘Tab stays with macOS.")) {
+                    tr("Включает сочетания StageLeft в разрешённых приложениях.",
+                        "Enable StageLeft shortcuts in allowed apps.")) {
                     toggle(profile.enabled,name:source.title)
                 }
                 rule()
@@ -24,12 +24,16 @@ extension SettingsView {
                     }
                 }
                 rule()
-                row(tr("Приложения по ⌥Tab","Switch apps with ⌥Tab"),
-                    tr("Удерживайте ⌥ для просмотра. Нажмите ⌘ \u{60} или ↓ для выбора окна. Отпустите ⌥, чтобы открыть его.",
-                       "Hold ⌥ to preview. Press ⌘ \u{60} or ↓ to choose a window. Release ⌥ to open it.")) {
-                    toggle(Binding(get:{ prefs.value.switchApps == true },set:{ prefs.value.switchApps = $0 }),
-                           name:tr("Приложения по ⌥Tab","Switch apps with ⌥Tab"))
-                        .disabled(!profile.wrappedValue.enabled)
+                let apps = tr("Переключать приложения","Switch apps")
+                row(apps,profile.wrappedValue.enabled ? prefs.value.applicationShortcut.hint :
+                    tr("Сначала включите переключение окон клавишами.","Enable keyboard switching first.")) {
+                    Picker(apps,selection:$prefs.value.applicationShortcut) {
+                        ForEach(AppShortcut.allCases,id:\.self) { shortcut in
+                            Text(shortcut.title).tag(shortcut)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.segmented).frame(width:216)
+                    .accessibilityLabel(apps).disabled(!profile.wrappedValue.enabled)
                 }
             } else {
                 row(tr("Наведение в системном Dock","Hover over the macOS Dock"),

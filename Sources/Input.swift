@@ -8,7 +8,7 @@ enum KeyCommand: Equatable {
 // The filter returns immediately. It never asks another application for its windows.
 struct KeyFilter {
     var shortcut = Shortcut()
-    var applications = false
+    var applications = AppShortcut.off
     private enum Mode { case windows, applications }
     private var mode: Mode?
     var selecting: Bool { mode != nil }
@@ -22,14 +22,14 @@ struct KeyFilter {
     mutating func cancel() { mode = nil }
 
     func appShortcut(_ key: UInt16,_ flags: UInt64) -> Bool {
-        applications && key == 48 && flags & Shortcut.mask & ~Shortcut.shift == Shortcut.option
+        applications != .off && key == 48 && flags & Shortcut.mask & ~Shortcut.shift == applications.modifier
     }
 
     mutating func handle(type: CGEventType, key: UInt16, flags: UInt64, repeatKey: Bool,
                          eligible: Bool) -> (Bool, KeyCommand?) {
         if type == .keyUp { return (swallowed.remove(key) != nil, nil) }
         if type == .flagsChanged {
-            let held = mode == .applications ? Shortcut.option : shortcut.modifiers
+            let held = mode == .applications ? applications.modifier : shortcut.modifiers
             if selecting && flags & held == 0 {
                 cancel()
                 return (false,.finish)
@@ -39,18 +39,26 @@ struct KeyFilter {
         guard type == .keyDown else { return (false,nil) }
         if repeatKey, swallowed.contains(key) { return (true,nil) }
         let delta = flags & Shortcut.shift == 0 ? 1 : -1
-        let nestedTab = mode == .applications && key == 48 &&
+        let nestedTab = mode == .applications && applications == .option && key == 48 &&
             flags & Shortcut.mask & ~Shortcut.shift == Shortcut.option | Shortcut.command
-        if (appShortcut(key,flags) || nestedTab), mode == .applications || (mode == nil && eligible), !repeatKey {
+        if (appShortcut(key,flags) || nestedTab), mode == .applications || eligible, !repeatKey {
             swallowed.insert(key)
             mode = .applications
             return (true,.application(delta))
         }
-        // Option holds the whole session. Command can come and go without
-        // committing, including on keyboards where grave types a different glyph.
-        if mode == .applications, key == 50, flags & Shortcut.option != 0, flags & Shortcut.control == 0, !repeatKey {
+        // The chosen modifier holds both rows. A nested grave always goes
+        // to the highlighted app before the standalone window shortcut.
+        let nestedFlags = flags & Shortcut.mask & ~Shortcut.shift
+        if mode == .applications, key == 50, !repeatKey,
+           nestedFlags == applications.modifier || (applications == .option && nestedFlags == Shortcut.option | Shortcut.command) {
             swallowed.insert(key)
             return (true,.window(delta))
+        }
+        // Highlighting doesn't move focus. Never let a quit, close, hide
+        // or minimize shortcut hit the original app behind the switcher.
+        if mode == .applications, applications == .command, flags & Shortcut.command != 0, [12,13,4,46].contains(key) {
+            swallowed.insert(key)
+            return (true,nil)
         }
         if mode != .applications, shortcut.matches(key,flags), (selecting || eligible), !repeatKey {
             swallowed.insert(key)
@@ -88,7 +96,7 @@ final class Keyboard {
         return CGEvent.tapIsEnabled(tap:tap)
     }
     var selecting: Bool { filter.selecting }
-    var switchesApps: Bool { enabled && filter.applications }
+    var switchesApps: Bool { enabled && filter.applications != .off }
     var recording = false
     // The tap may receive a new key before the main queue processes the
     // previous release. Only an ordinal is needed, never the typed character.
@@ -124,12 +132,12 @@ final class Keyboard {
     }
 
     @discardableResult
-    func start(_ shortcut: Shortcut, applications:Bool = false) -> Bool {
+    func start(_ shortcut: Shortcut, applications:AppShortcut = .off) -> Bool {
         if enabled && filter.shortcut == shortcut && applications == filter.applications { return true }
         stop()
         guard shortcut.valid, !ShortcutConflict.unavailable(shortcut) else { return false }
         filter.shortcut = shortcut
-        filter.applications = applications && !ShortcutConflict.appSwitcherUnavailable()
+        filter.applications = ShortcutConflict.appSwitcherUnavailable(applications) ? .off : applications
         let bits = [CGEventType.keyDown,.keyUp,.flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let callback: CGEventTapCallBack = { _,type,event,info in
             guard let info else { return Unmanaged.passUnretained(event) }
@@ -171,10 +179,12 @@ final class Keyboard {
     func route(_ type: CGEventType, _ code: UInt16, _ flags: UInt64, repeatKey: Bool = false,deferred:Bool = false) -> Bool {
         if type == .keyDown && !repeatKey { inputRevision &+= 1 }
         var eligible = false
-        if type == .keyDown && !filter.selecting && !recording && !repeatKey {
+        if type == .keyDown && !recording && !repeatKey {
             if filter.appShortcut(code,flags) { eligible = acceptApps() }
-            else if filter.shortcut.matches(code,flags) { eligible = accept() }
-            else { return false }
+            else if !filter.selecting {
+                guard filter.shortcut.matches(code,flags) else { return false }
+                eligible = accept()
+            }
         }
         let (consume,command) = filter.handle(type:type,key:code,flags:flags,
             repeatKey:repeatKey,eligible:eligible)

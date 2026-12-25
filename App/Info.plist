@@ -9,8 +9,8 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleIconFile</key><string>StageLeft.icns</string>
-    <key>CFBundleShortVersionString</key><string>0.2.1</string>
-    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>0.2.2</string>
+    <key>CFBundleVersion</key><string>15</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -21,6 +21,6 @@
     <key>NSAccessibilityUsageDescription</key>
     <string>StageLeft uses Accessibility to find Dock icons and windows, switch to a window or close it when you click its close button.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>StageLeft uses screenshots for window previews on hover and during selection. Images stay in memory only.</string>
+    <string>StageLeft shows previews on hover and during selection. Optional snapshots at launch and when switching windows skip excluded apps and stay in memory only.</string>
 </dict>
 </plist>

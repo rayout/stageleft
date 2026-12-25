@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SectionID: String, CaseIterable, Identifiable {
-    case general, dock, keyboard, appearance, exclusions
+    case general, dock, keyboard, appearance, exclusions, updates
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .keyboard: return tr("Клавиатура","Keyboard")
         case .appearance: return tr("Оформление","Appearance")
         case .exclusions: return tr("Исключения","Exclusions")
+        case .updates: return tr("Обновления","Updates")
         }
     }
     var symbol: String {
@@ -23,6 +24,7 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .keyboard: return "keyboard"
         case .appearance: return "paintpalette"
         case .exclusions: return "nosign"
+        case .updates: return "arrow.triangle.2.circlepath"
         }
     }
 }
@@ -90,6 +92,7 @@ struct AccessState: Equatable {
 
 final class SettingsModel: ObservableObject {
     let prefs: Preferences
+    let updates: UpdateChecker
     let engine: Switcher
     @Published var page = SectionID.general
     @Published var access = AccessState()
@@ -107,13 +110,20 @@ final class SettingsModel: ObservableObject {
     private var checkedDock = false
     private var checkedKeyboard = false
 
-    init(_ prefs:Preferences) {
+    @MainActor init(_ prefs:Preferences,updates:UpdateChecker? = nil) {
         self.prefs = prefs
+        self.updates = updates ?? UpdateChecker(defaults:prefs.defaults)
         engine = Switcher(prefs)
         engine.notice = { [weak self] message in
             self?.message = message
             self?.onStatus?()
         }
+    }
+
+    @MainActor func acknowledgeUpdateIfVisible() {
+        guard page == .updates, prefs.value.onboarded, window?.isKeyWindow == true,
+              window?.isVisible == true, window?.isMiniaturized == false else { return }
+        updates.markSeen()
     }
 
     func start() {
@@ -280,8 +290,10 @@ final class SettingsModel: ObservableObject {
 }
 
 enum ShortcutConflict {
-    static func appSwitcherUnavailable() -> Bool {
-        reserved(key:48,flags:UInt32(optionKey))
+    static func appSwitcherUnavailable(_ shortcut:AppShortcut) -> Bool {
+        // Command-Tab is intentionally shared with the system. Never
+        // register or change a macOS shortcut to enable that mode.
+        shortcut == .option && reserved(key:48,flags:UInt32(optionKey))
     }
 
     static func unavailable(_ choice:Shortcut) -> Bool {

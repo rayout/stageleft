@@ -423,6 +423,220 @@ struct NativeTest {
         }
     }
 
+    @MainActor static func testPreload(_ owner:NSRunningApplication) async {
+        guard owner.processIdentifier == child.processIdentifier, owner.bundleIdentifier == identifier,
+              owner.isActive, CGPreflightScreenCaptureAccess(), PreviewCapture.supported,
+              let screen = NSScreen.screens.first else { failed = true; return }
+        let suite = "local.stageleft.preload.\(getpid())"
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:defaults)
+        prefs.value.onboarded = true
+        prefs.value.preloadAtLaunch = true
+        prefs.value.dock.style = .grid
+        let engine = Switcher(prefs)
+        let picker = engine.picker
+        picker.panel.ignoresMouseEvents = true
+        picker.panel.alphaValue = 0
+        let thumbs = picker.thumbnails
+        let memory = thumbs.memory
+        let anchor = Anchor(edge:.bottom,icon:CGRect(x:screen.frame.midX,y:0,width:40,height:40),display:screen)
+        defer { engine.stop() }
+        func check(_ condition:Bool,_ label:String) {
+            if !condition { failed = true }
+            print("Preload",label,condition ? "PASS":"FAIL")
+        }
+        func refresh() { memory.configure(settings:prefs.value,running:true,apps:[owner]) }
+        prefs.value.excluded[identifier] = [.keyboard]
+        refresh()
+        check(memory.count == 0 && !memory.preparing,"skip any exclusion")
+        prefs.value.preloadAtLaunch = false
+        prefs.value.excluded.removeAll()
+        refresh()
+        prefs.value.preloadAtLaunch = true
+        refresh()
+        for _ in 0..<250 where memory.preparing { await wait(0.01) }
+        check(memory.count == 4 && !memory.preparing && !picker.shown,"one startup pass, four windows")
+        refresh()
+        check(!memory.preparing,"no repeat on configure")
+        engine.hover(owner,at:anchor,preparing:true)
+        await wait(0.21)
+        let staged = picker.model.cards
+        let ready = staged.filter { $0.image != nil }.count
+        print("Before reveal",ready,"ready of",staged.count,"live requests",thumbs.captureCount)
+        check(!picker.shown && ready == 4,"prepared before reveal")
+        engine.showHover(owner,at:anchor)
+        check(picker.shown && picker.model.cards.map(\.id) == staged.map(\.id) &&
+              picker.model.cards.allSatisfy { $0.image != nil },"no first-frame spinner")
+        for _ in 0..<100 where picker.model.cards.contains(where:\.loading) { await wait(0.01) }
+        check(thumbs.captureCount == 4 && picker.model.cards.allSatisfy { $0.image != nil && $0.rememberedAt == nil },
+              "one refresh per window, live wins")
+        engine.cancel()
+        check(!picker.shown && picker.model.cards.isEmpty && memory.count == 4,"only startup images retained")
+        engine.hover(owner,at:anchor,preparing:true)
+        await wait(0.04)
+        engine.cancel()
+        engine.showHover(owner,at:anchor)
+        await wait(0.25)
+        check(!picker.shown && picker.model.cards.isEmpty,"late reveal ignored")
+        prefs.value.excluded[identifier] = [.dock]
+        refresh()
+        check(memory.count == 0,"new exclusion clears cache")
+        prefs.value.excluded.removeAll()
+        prefs.value.preloadAtLaunch = false
+        refresh()
+        prefs.value.preloadAtLaunch = true
+        refresh()
+        engine.lock()
+        await wait(0.4)
+        check(!memory.preparing && memory.count == 0,"cancellation during launch")
+    }
+
+    @MainActor static func testMemory(_ owner:NSRunningApplication, catalog:Catalog) async {
+        guard owner.processIdentifier == child.processIdentifier, owner.bundleIdentifier == identifier,
+              owner.isActive, CGPreflightScreenCaptureAccess(), PreviewCapture.supported else {
+            print("Fixture not active or no capture permission"); failed = true; return
+        }
+        func scan() async -> [Candidate] {
+            await withCheckedContinuation { reply in
+                catalog.queue.async(execute:DispatchWorkItem {
+                    reply.resume(returning:catalog.scan(owner,forPicker:.strip).windows)
+                })
+            }
+        }
+        func check(_ condition:Bool,_ label:String) {
+            if !condition { failed = true }
+            print("Focus memory",label,condition ? "PASS":"FAIL")
+        }
+        let suite = "local.stageleft.memory.\(getpid())"
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:defaults)
+        prefs.value.onboarded = true
+        prefs.value.rememberPreviews = true
+        let engine = Switcher(prefs)
+        let thumbnails = engine.picker.thumbnails
+        let memory = thumbnails.memory
+        // The child isn't in the launch set. Discover it on focus using
+        // the production policy, without subscribing to real app changes.
+        func configure() { memory.configure(settings:prefs.value,running:true,apps:[]) }
+        configure()
+        defer { memory.configure(settings:prefs.value,running:false) }
+        guard let a = await scan().first(where:{ $0.title == "Amber" }), a.focused,
+              let b = await scan().first(where:{ $0.title == "Birch" }) else {
+            print("Missing fixture windows"); failed = true; return
+        }
+        memory.focus(owner)
+        memory.leave()
+        await wait(0.5)
+        check(memory.count == 0,"cancel before capture")
+        memory.focus(owner)
+        memory.focus(owner)
+        await wait(0.8)
+        let saved = await memory.preview(a,hiddenOnly:false)
+        let first = saved?.date
+        check(first != nil && memory.count == 1,"foreground snapshot")
+        if let frame = saved?.image {
+            print("Focus pixels",frame.width,frame.height)
+            check(frame.width == min(PreviewWindow.savedPixels,Int((a.bounds?.width ?? 0) *
+                  (NSScreen.main?.backingScaleFactor ?? 1))),"native resolution capped once")
+        }
+        check(await memory.preview(a,hiddenOnly:true) == nil,"prefer live while visible")
+        memory.focus(owner)
+        await wait(0.55)
+        check(await memory.preview(a,hiddenOnly:false)?.date == first,"deduplicate focus")
+        send("equal Birch")
+        send("front Birch")
+        await wait(0.5)
+        guard b.focused, a.window?.name == b.window?.name else {
+            print("Missing same-title pair"); failed = true; return
+        }
+        check(await memory.preview(b,hiddenOnly:false) == nil,"no fallback by title")
+        memory.focus(owner)
+        await wait(0.8)
+        check(memory.count == 2,"independent same-title snapshots")
+        send("min Amber")
+        await wait(0.8)
+        // Stage Manager can send this to its strip without setting AXMinimized.
+        guard let minimized = await scan().first(where:{ $0.id == a.id }), let target = minimized.handle,
+              let window = memory.storedWindow(for:minimized) else {
+            print("Missing window after minimize"); failed = true; return
+        }
+        var surface = await PreviewCapture.shared.availability(window,original:minimized.bounds?.size)
+        for _ in 0..<20 where !minimized.minimized && surface == .visible {
+            await wait(0.08)
+            surface = await PreviewCapture.shared.availability(window,original:minimized.bounds?.size)
+        }
+        print("After minimize",surface,"AXMinimized",minimized.minimized,"retained",memory.count)
+        check(minimized.minimized || surface == .hidden,"minimized or in Stage Manager")
+        if CommandLine.arguments.contains("--desktop") {
+            check(minimized.minimized && surface == .hidden && window.matches(a) &&
+                  a.window?.matches(target.element) == true,"classic minimized window still identifiable")
+        }
+        let picker = engine.picker
+        let model = picker.model
+        picker.panel.ignoresMouseEvents = true
+        picker.panel.alphaValue = 0
+        defer { picker.hide() }
+        for i in 1...2 {
+            picker.present([minimized],selection:minimized.id,options:prefs.value,anchor:nil)
+            guard picker.shown,model.cards.count == 1 else { check(false,"missing picker");return }
+            for _ in 0..<100 where model.cards[0].loading { await wait(0.01) }
+            check(model.cards[0].image != nil && model.cards[0].rememberedAt == first &&
+                  !model.cards[0].previewNote.isEmpty && thumbnails.captureCount == 0,"minimized picker #\(i)")
+            let detail = await thumbnails.detail(for:minimized.id,pixels:2000,rememberedAt:first)
+            check(detail != nil && detail?.width == saved?.image.width && thumbnails.captureCount == 0,
+                  "reuse verified hidden frame without capturing again")
+            check(await thumbnails.detail(for:minimized.id,pixels:2000,rememberedAt:Date()) == nil,
+                  "reject mismatched timestamp")
+            if i == 1 { picker.hide() }
+        }
+        model.point(at:minimized.id,inside:true)
+        await wait(0.55)
+        check(picker.peek.shown && picker.peek.target == minimized.id && b.focused &&
+              picker.peek.imageSize == model.cards[0].image?.size && thumbnails.captureCount == 0,
+              "sharp cached peek preserves focus and uses no extra reads")
+        send("close Amber")
+        await wait(1.25)
+        check(memory.count == 1 && model.cards[0].image == nil && !picker.peek.shown,
+              "drop closed preview, including panel and peek")
+        check(await memory.preview(a,hiddenOnly:false) == nil,"stale identity rejected")
+        picker.hide()
+        prefs.value.excluded[identifier] = [.keyboard]
+        configure()
+        check(memory.count == 0,"purge on exclusion")
+        prefs.value.excluded = [:]
+        configure()
+        guard let active = await scan().first(where:{ $0.selected }) else { failed = true; return }
+        model.cards = [Card(id:active.id,title:"Active",status:"",current:true,loading:true)]
+        thumbnails.begin([active],model:model)
+        for _ in 0..<125 where model.cards[0].loading { await wait(0.01) }
+        model.cards[0].image = nil // Simulate a miss during the stage transition.
+        let prior = thumbnails.captureCount
+        memory.focus(owner)
+        await wait(0.8)
+        check(memory.count == 1,"resume")
+        check(model.cards[0].image != nil && model.cards[0].rememberedAt != nil &&
+              thumbnails.captureCount == prior,"focus fills a missing card without reopening")
+        memory.forget(owner.processIdentifier)
+        check(memory.count == 0 && model.cards[0].image == nil,"termination")
+        thumbnails.clear()
+        memory.focus(owner)
+        await wait(0.75)
+        let populated = memory.count == 1
+        // Call only this instance's handler. Never lock the real session.
+        engine.lock()
+        check(populated && !engine.isRunning && memory.count == 0,"session lock handler")
+        var permission = true
+        let restricted = FocusedPreviews(screenAccess:{ permission })
+        restricted.configure(settings:prefs.value,running:true,apps:[])
+        restricted.focus(owner)
+        await wait(0.75)
+        let before = restricted.count
+        permission = false
+        await wait(1.25)
+        check(before == 1 && restricted.count == 0,"simulated revocation with picker closed")
+    }
 
     @MainActor static func test() async {
         await wait(1.6)
@@ -494,6 +708,15 @@ struct NativeTest {
         guard owner.isActive else { print("Could not activate fixture");failed = true;return }
         if CommandLine.arguments.contains("--switch") {
             await testSwitch(owner)
+            return
+        }
+        if CommandLine.arguments.contains("--preload") {
+            await testPreload(owner)
+            return
+        }
+        if CommandLine.arguments.contains("--memory") {
+            if !a.focused { await choose(a) }
+            await testMemory(owner,catalog:catalog)
             return
         }
         if CommandLine.arguments.contains("--rapid") {

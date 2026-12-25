@@ -115,6 +115,7 @@ struct PickerBody: View {
     @Environment(\.accessibilityReduceTransparency) var opaque
     @Environment(\.accessibilityReduceMotion) var still
     @Environment(\.accessibilityVoiceOverEnabled) var voiceOver
+    @Environment(\.displayScale) var displayScale
     @Environment(\.colorSchemeContrast) var contrast
     @ViewState var entered = false
     var p: Palette { Palette(dark:scheme == .dark,accent:model.options.accent) }
@@ -225,8 +226,14 @@ struct PickerBody: View {
                 ZStack {
                     RoundedRectangle(cornerRadius:8).fill(p.text.opacity(0.055))
                     if let image = item.image {
+                        // Keep a first-visit strip raster at native resolution.
+                        // Vector examples in Settings are resolution-independent.
+                        let limit = image.representations.first is NSBitmapImageRep ?
+                            CGSize(width:image.size.width/max(1,displayScale),height:image.size.height/max(1,displayScale)) :
+                            model.layout.tile
                         Image(nsImage:image).resizable().interpolation(.high).scaledToFit()
                             .clipShape(RoundedRectangle(cornerRadius:6,style:.continuous))
+                            .frame(maxWidth:limit.width,maxHeight:limit.height)
                     } else {
                         VStack(spacing:6) {
                             if let icon = model.icon {

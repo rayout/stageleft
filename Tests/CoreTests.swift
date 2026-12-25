@@ -36,9 +36,86 @@ struct CoreTests {
         Checks.check(corrected.map { $0.width <= 192 && $0.height <= 198 &&
             abs(CGFloat($0.width)/CGFloat($0.height)-original.width/original.height)<0.02 } == true)
         Checks.check(corrected.map { Thumbnails.hasContent($0,minimumSamples:64) } == true)
+        func minimizedState(_ rows:[[String:Any]],mini:Bool = true) -> PreviewWindow.Availability {
+            PreviewWindow.cachedState(rows,id:7,pid:8,minimized:mini,original:original)
+        }
+        var row:[String:Any] = ["kCGWindowNumber":CGWindowID(7),"kCGWindowOwnerPID":pid_t(8),
+                                "kCGWindowSharingState":1,"kCGWindowLayer":-1]
+        Checks.check(minimizedState([]) == .hidden && minimizedState([],mini:false) == .invalid)
+        Checks.check(minimizedState([row]) == .invalid && minimizedState([row],mini:false) == .invalid)
+        row["kCGWindowLayer"] = 0
+        row["kCGWindowBounds"] = CGRect(origin:.zero,size:original).dictionaryRepresentation
+        Checks.check(minimizedState([row]) == .hidden)
+        row["kCGWindowSharingState"] = 0
+        Checks.check(minimizedState([row]) == .invalid)
+        row["kCGWindowSharingState"] = 2
+        row["kCGWindowOwnerPID"] = pid_t(9)
+        Checks.check(minimizedState([row]) == .invalid)
+        row["kCGWindowOwnerPID"] = pid_t(8)
+        row["kCGWindowNumber"] = CGWindowID(9)
+        Checks.check(minimizedState([row]) == .invalid)
+        Checks.check(!PreviewWindow.usable(skewed,original:original))
     }
 
     static func checkPreviewPolicy() {
+        let available = CGSize(width:1280,height:800)
+        let regular = PickerLayout(profile:Profile(),count:3,available:available)
+        let wide = PickerLayout(profile:Profile(style:.stack,size:2),count:1,available:available)
+        let clear = CGSize(width:1024,height:656)
+        Checks.check(regular.previewPixels == 912 && wide.previewPixels >= 868)
+        Checks.check(regular.preferSaved(live:CGSize(width:192,height:123),saved:clear))
+        Checks.check(regular.preferSaved(live:CGSize(width:123,height:192),saved:CGSize(width:656,height:1024)))
+        Checks.check(!regular.preferSaved(live:CGSize(width:550,height:352),saved:clear))
+        Checks.check(!regular.preferSaved(live:CGSize(width:192,height:123),saved:CGSize(width:198,height:127)))
+        Checks.check(wide.preferSaved(live:CGSize(width:550,height:352),saved:clear))
+        Checks.check(CGFloat(PreviewWindow.savedPixels) >= (wide.tile.width-16)*2)
+        Checks.check(!PreviewWindow.fullSize(CGSize(width:640,height:410),original:clear))
+        Checks.check(PreviewWindow.fullSize(CGSize(width:1023,height:655),original:clear))
+        let finder = "com.apple.finder"
+        let thunderbird = "org.mozilla.thunderbird"
+        var old = Options()
+        old.dock.enabled = true
+        old.keyboard.enabled = true
+        old.onboarded = true
+        old.dock.size = 2
+        let data = try! JSONEncoder().encode(old)
+        Checks.check(!String(decoding:data,as:UTF8.self).contains("rememberPreviews"))
+        Checks.check(!String(decoding:data,as:UTF8.self).contains("preloadAtLaunch"))
+        var options = try! JSONDecoder().decode(Options.self,from:data)
+        let editor = "local.stageleft.fixture"
+        let apps = [finder,thunderbird,editor]
+        func remembered() -> [String] { apps.filter(options.rememberAllowed) }
+        Checks.check(options == old && remembered().isEmpty)
+        Checks.check(!options.preloadAllowed(finder))
+        options.preloadAtLaunch = true
+        Checks.check(options.preloadAllowed(finder) && options.preloadAllowed("local.stageleft.fixture"))
+        Checks.check(!options.preloadAllowed("") && remembered().isEmpty)
+        options.rememberPreviews = true
+        Checks.check(remembered() == apps && !options.rememberAllowed(""))
+        Checks.check(options.rememberAllowed("launched.after.preload"))
+        options.excluded[finder] = [.dock]
+        Checks.check(!options.preloadAllowed(finder))
+        Checks.check(remembered() == [thunderbird,editor])
+        options.excluded[thunderbird] = [.keyboard]
+        Checks.check(remembered() == [editor])
+        options.excluded[editor] = [.dock,.keyboard]
+        Checks.check(remembered().isEmpty)
+        options.excluded = [:]
+        options.dock.style = .list
+        options.keyboard.style = .list
+        Checks.check(!options.preloadAllowed(thunderbird))
+        Checks.check(remembered().isEmpty)
+        options.keyboard.style = .grid
+        Checks.check(remembered() == apps)
+        options.keyboard.enabled = false
+        Checks.check(remembered().isEmpty)
+        options.dock.style = .strip
+        options.onboarded = false
+        Checks.check(!options.preloadAllowed(finder))
+        Checks.check(remembered().isEmpty)
+        options.onboarded = true
+        options.rememberPreviews = false
+        Checks.check(remembered().isEmpty && options.preloadAllowed(editor))
         var card = Card(id:WindowID(pid:1,token:1),title:"Test",status:"",current:false,
                         image:NSImage(size:CGSize(width:50,height:50)))
         Checks.check(card.previewNote.isEmpty)
@@ -158,10 +235,9 @@ struct CoreTests {
                  repeatKey:Bool = false, eligible:Bool = true) -> (Bool,KeyCommand?) {
             filter.handle(type:type,key:n,flags:flags,repeatKey:repeatKey,eligible:eligible)
         }
-        // Never intercept Tab, Command-Tab or arbitrary modifiers. With the
-        // new preference disabled even Option-Tab is passed to the system.
-        Checks.check(!key(48,alt).0)
-        filter.applications = true
+        // An existing profile must never opt in to handling Command-Tab.
+        Checks.check(!key(48,alt).0 && !key(48,cmd).0)
+        filter.applications = .option
         for mods:UInt64 in [0,shift,cmd,cmd|shift,cmd|alt,Shortcut.control,alt|Shortcut.control] {
             Checks.check(!key(48,mods).0 && !filter.selecting)
         }
@@ -211,6 +287,46 @@ struct CoreTests {
         filter.cancel()
         Checks.check(key(58,0,.flagsChanged).1 == nil)
         Checks.check(key(50,0,.keyUp).0 && key(48,0,.keyUp).0)
+        filter.shortcut = Shortcut()
+        filter.applications = .command
+        for flags:UInt64 in [0,alt,shift,alt|cmd,cmd|Shortcut.control,alt|shift] {
+            Checks.check(!key(48,flags).0 && !filter.selecting)
+        }
+        Checks.check(!key(48,cmd,eligible:false).0 && !filter.selecting)
+        Checks.check(!key(48,cmd,repeatKey:true).0)
+        Checks.check(key(48,cmd).1 == .application(1))
+        Checks.check(key(48,cmd,.keyUp).0)
+        Checks.check(key(55,0,.flagsChanged).1 == .finish && !filter.selecting)
+        Checks.check(key(48,cmd|shift).1 == .application(-1))
+        Checks.check(key(48,cmd,.keyUp).0)
+        Checks.check(key(50,cmd).1 == .window(1) && key(50,cmd,.keyUp).0)
+        Checks.check(key(50,cmd|shift).1 == .window(-1) && key(50,cmd,.keyUp).0)
+        Checks.check(key(125,cmd).1 == .arrow(125) && key(125,cmd,.keyUp).0)
+        Checks.check(key(56,cmd,.flagsChanged).1 == nil && filter.selecting)
+        for n:UInt16 in [12,13,4,46] {
+            let result = key(n,cmd)
+            Checks.check(result.0 && result.1 == nil && key(n,cmd,.keyUp).0 && filter.selecting)
+        }
+        Checks.check(key(55,0,.flagsChanged).1 == .finish)
+        Checks.check(!key(12,cmd).0)
+        Checks.check(key(50,cmd).1 == .step(1) && key(50,cmd,.keyUp).0)
+        Checks.check(key(48,cmd).1 == .application(1) && key(48,cmd,.keyUp).0)
+        Checks.check(key(53,cmd).1 == .cancel && key(53,cmd,.keyUp).0)
+        Checks.check(key(55,0,.flagsChanged).1 == nil && !filter.selecting)
+        let keyboard = Keyboard(filter:filter)
+        var commands = [KeyCommand]()
+        keyboard.send = { commands.append($0) }
+        Checks.check(!keyboard.route(.keyDown,48,cmd))
+        keyboard.acceptApps = { true }
+        keyboard.recording = true
+        Checks.check(!keyboard.route(.keyDown,48,cmd))
+        keyboard.recording = false
+        keyboard.accept = { true }
+        for code:UInt16 in [50,48,50] {
+            Checks.check(keyboard.route(.keyDown,code,cmd) && keyboard.route(.keyUp,code,cmd))
+        }
+        Checks.check(!keyboard.route(.flagsChanged,55,0))
+        Checks.check(commands == [.step(1),.application(1),.window(1),.finish])
     }
 
     static func checkApplications() {
@@ -222,7 +338,19 @@ struct CoreTests {
         Checks.check(!old.switchesApps && old.keyboard.enabled && old.shortcut == Shortcut())
         prefs.switchApps = true
         let saved = try! JSONDecoder().decode(Options.self,from:JSONEncoder().encode(prefs))
-        Checks.check(saved.switchesApps)
+        Checks.check(saved.switchesApps && saved.applicationShortcut == .option)
+        var configured = saved
+        for shortcut in [AppShortcut.command,.off,.option] {
+            configured.applicationShortcut = shortcut
+            let data = try! JSONEncoder().encode(configured)
+            let restored = try! JSONDecoder().decode(Options.self,from:data)
+            Checks.check(restored.applicationShortcut == shortcut && restored.switchApps == nil)
+            Checks.check(restored.switchesApps == (shortcut != .off))
+            configured.keyboard.enabled = false
+            Checks.check(!configured.switchesApps && configured.applicationShortcut == shortcut)
+            configured.keyboard.enabled = true
+        }
+        Checks.check(!ShortcutConflict.appSwitcherUnavailable(.command) && !ShortcutConflict.appSwitcherUnavailable(.off))
         prefs.keyboard.enabled = false
         Checks.check(!prefs.switchesApps && prefs.switchApps == true)
         prefs.keyboard.enabled = true
@@ -329,7 +457,7 @@ struct CoreTests {
         let running = ["Terminal","Finder","Mail","Notes"]
         let windows = (0...3).map { WindowID(pid:5,token:UInt64($0)) }
         var filter = KeyFilter()
-        filter.applications = true
+        filter.applications = .option
         let keyboard = Keyboard(filter:filter)
         var selection: ApplicationSelection?
         var targets = [ApplicationSelection.Target]()
@@ -408,7 +536,7 @@ struct CoreTests {
 
     static func checkQueuedInput() {
         var filter = KeyFilter()
-        filter.applications = true
+        filter.applications = .option
         let keyboard = Keyboard(filter:filter)
         keyboard.acceptApps = { true }
         keyboard.accept = { true }
@@ -545,7 +673,107 @@ struct CoreTests {
         Checks.check(history.selection(active:"Editor",delta:1)?.target == .application("Mail"))
     }
 
-    static func main() {
+    // Never use a real network or the user's preferences during tests.
+    @MainActor static func checkUpdates() async {
+        let newer = Release("v0.10.0")!
+        Checks.check(newer.isNewer(than:"0.9.9") && !newer.isNewer(than:"0.10"))
+        Checks.check(!newer.isNewer(than:"1.0") && !newer.isNewer(than:""))
+        for tag in ["","v","1..3","0.2.2-beta","+5","1.0/../","1.02","1.2.","1.2.3.4",
+                    "2.0?ref=test","1.2%2F3","１.０","1.2.3456789012"] {
+            Checks.check(Release(tag) == nil)
+        }
+        func followed(_ location:String?,status:Int = 302,url:URL = GitHubReleases.endpoint) -> Release? {
+            guard let http = HTTPURLResponse(url:url,statusCode:status,httpVersion:"HTTP/2",
+                                             headerFields:location.map { ["Location":$0] })
+            else { return nil }
+            return try? GitHubReleases.release(from:http)
+        }
+        let location = "https://github.com/rayout/stageleft/releases/tag/v0.10.0"
+        Checks.check(followed(location) == newer && followed(location,status:307) == newer)
+        Checks.check(followed(nil) == nil && followed(location,status:200) == nil)
+        Checks.check(followed(location,status:403) == nil && followed(location,status:500) == nil)
+        Checks.check(followed(location,url:newer.page) == nil)
+        for invalid in [location + "-beta",location + "?foo",location + "/","/tag/v0.10.0",
+                        location.replacingOccurrences(of:"rayout/stageleft",with:"other/project"),
+                        location.replacingOccurrences(of:"https://",with:"http://"),
+                        location.replacingOccurrences(of:"github.com",with:"github.com.invalid")] {
+            Checks.check(followed(invalid) == nil)
+        }
+        let now = Date()
+        Checks.check(UpdateChecker.delay(since:nil,now:now) == 0)
+        Checks.check(UpdateChecker.delay(since:now.addingTimeInterval(-86399),now:now) == 1)
+        Checks.check(UpdateChecker.delay(since:now.addingTimeInterval(-86400),now:now) == 0)
+        Checks.check(UpdateChecker.delay(since:now.addingTimeInterval(3600),now:now) == 0)
+
+        let suite = "local.stageleft.release-tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        var requests = 0
+        var response:Release? = newer
+        func checker(_ installed:String = "0.2.2") -> UpdateChecker {
+            UpdateChecker(defaults:defaults,installed:installed) {
+                requests += 1
+                guard let response else { throw URLError(.notConnectedToInternet) }
+                return response
+            }
+        }
+        func finish(_ checker:UpdateChecker) async {
+            for _ in 0..<100 where checker.status == .checking {
+                try? await Task.sleep(for:.milliseconds(5))
+            }
+            Checks.check(checker.status != .checking)
+        }
+        let first = checker()
+        var badges = [Bool]()
+        first.badgeChanged = { [weak first] in badges.append(first?.unread == true) }
+        first.start()
+        Checks.check(!first.automatic && requests == 0 && first.status == .idle && !first.unread)
+        first.setAutomatic(true)
+        first.checkNow()
+        await finish(first)
+        Checks.check(requests == 1 && first.available == newer && first.unread && first.lastChecked != nil)
+        Checks.check(badges == [true])
+        let reopened = checker()
+        reopened.start()
+        Checks.check(reopened.automatic && reopened.unread && reopened.available == newer && requests == 1)
+        let model = SettingsModel(Preferences(defaults:defaults),updates:reopened)
+        model.page = .updates
+        model.prefs.value.onboarded = true
+        model.acknowledgeUpdateIfVisible()
+        Checks.check(reopened.unread)
+        first.markSeen()
+        reopened.markSeen()
+        Checks.check(!reopened.unread && checker().available == newer && !checker().unread && badges == [true,false])
+        reopened.checkNow()
+        await finish(reopened)
+        Checks.check(requests == 2 && !reopened.unread)
+        response = Release("v1.0.0")
+        reopened.checkNow()
+        await finish(reopened)
+        Checks.check(reopened.unread && reopened.available == response)
+        Checks.check(checker("1.0.0").available == nil && !checker("1.0.0").unread)
+        reopened.setAutomatic(false)
+        Checks.check(!checker().automatic)
+        let last = reopened.lastChecked
+        response = nil
+        reopened.checkNow()
+        await finish(reopened)
+        Checks.check(reopened.status == .failed && reopened.lastChecked == last && reopened.available?.version == "1.0.0")
+        response = Release("v0.2.2")
+        reopened.checkNow()
+        await finish(reopened)
+        Checks.check(reopened.status == .current && !reopened.unread && reopened.available == nil)
+        defaults.set(now.addingTimeInterval(-90_000),forKey:"releaseAttempt")
+        let cancelling = checker()
+        response = newer
+        cancelling.setAutomatic(true)
+        Checks.check(cancelling.status == .checking)
+        cancelling.setAutomatic(false)
+        await Task.yield()
+        Checks.check(cancelling.status != .checking && checker().available == nil && requests == 5)
+    }
+
+    @MainActor static func main() async {
         checkQueuedInput()
         checkHistory()
         checkApplicationFlow()
@@ -745,6 +973,15 @@ struct CoreTests {
         Checks.check(WindowImageRef.match(title:"A",bounds:bounds,unique:false,rows:refs) == nil)
         Checks.check(WindowImageRef.match(title:"A",bounds:nil,unique:true,rows:[refs[1]])?.id == 2)
         Checks.check(WindowImageRef.match(title:"B",bounds:bounds,unique:true,rows:refs) == nil)
+        let moved = bounds.offsetBy(dx:18,dy:25)
+        Checks.check(PreviewCapture.match(bounds,title:"A",rows:refs) == nil)
+        Checks.check(PreviewCapture.match(moved,title:"A",rows:[refs[0]]) == nil)
+        Checks.check(PreviewCapture.match(bounds,title:"B",rows:[refs[0]]) == nil)
+        Checks.check(PreviewCapture.match(bounds,title:"A",rows:[refs[0]]) == 1)
+        Checks.check(PreviewCapture.match(bounds,title:"B",rows:[refs[0],
+            WindowImageRef(id:3,title:"B",bounds:bounds)]) == 3)
+        Checks.check(PreviewCapture.match(bounds,title:"A",rows:[refs[0],
+            WindowImageRef(id:4,title:"A",bounds:moved)]) == 1)
         let screen = CGRect(x:0,y:0,width:1920,height:1080)
         let icon = CGRect(x:0,y:100,width:65,height:65)
         let left = CGRect(x:75,y:25,width:340,height:325)
@@ -813,6 +1050,7 @@ struct CoreTests {
         Checks.check(multi.handle(type:.keyDown,key:21,flags:reverse.modifiers,repeatKey:false,eligible:true).0)
         Checks.check(multi.handle(type:.flagsChanged,key:59,flags:Shortcut.option,repeatKey:false,eligible:true).1 == nil)
         if case .finish? = multi.handle(type:.flagsChanged,key:58,flags:0,repeatKey:false,eligible:true).1 {} else { fatalError("multi") }
+        await checkUpdates()
         print("Core checks:",Checks.count)
     }
 }

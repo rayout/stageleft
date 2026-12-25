@@ -91,7 +91,7 @@ extension PickerBody {
                 } else if !available {
                     appHint("← →",tr("Приложения","Apps"))
                 } else {
-                    appHint("⌘ \u{60}",tr("Окна","Windows"))
+                    appHint("\u{60}",tr("Окна","Windows"))
                     if model.size.width >= 500 { appHint("⇧ Tab",tr("Назад","Back")) }
                 }
                 Spacer(minLength:0)
@@ -100,7 +100,7 @@ extension PickerBody {
                     if model.size.width >= 620 {
                         HStack(spacing:5) {
                             Text(tr("Отпустите","Release")).foregroundStyle(strong ? p.text:p.muted)
-                            appHint("⌥",tr("для перехода","to switch"))
+                            appHint(model.options.applicationShortcut.symbol,tr("для перехода","to switch"))
                         }.font(.system(size:12)).fixedSize()
                     } else { appHint("↩",tr("Открыть","Open")) }
                 }

@@ -13,6 +13,20 @@ struct PickerLayout: Equatable {
     let size: CGSize
     let capacity: Int
 
+    // Allow high-quality downsampling on Retina. The stack is much wider
+    // than a strip at the same size setting. A card has 8pt padding per side.
+    var previewPixels: Int {
+        min(1280,max(1,Int(ceil((tile.width-16)*4))))
+    }
+
+    // Compare the actual fit, including portrait windows. A small Stage
+    // Manager surface must not displace a clear, verified snapshot.
+    func preferSaved(live:CGSize,saved:CGSize) -> Bool {
+        let area = CGSize(width:max(1,tile.width-16),height:max(1,tile.height-52))
+        func density(_ size:CGSize) -> CGFloat { max(size.width/area.width,size.height/area.height) }
+        return density(live) < 2 && density(saved) > density(live)*1.25
+    }
+
     // Keep the frame still while the selected app's window count changes.
     // The title, application rail and hints occupy 172 points including padding.
     static let applicationHeader: CGFloat = 172

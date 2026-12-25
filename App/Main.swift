@@ -12,12 +12,13 @@ enum StageLeft {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let prefs = Preferences()
     private lazy var settings = SettingsModel(prefs)
     private var status: NSStatusItem!
     private var window: NSWindow?
     private var lastPause: Bool?
+    private var lastUnread: Bool?
     private var banner: PassivePanel?
     private var dismissBanner: DispatchWorkItem?
     private var windowCommands: Any?
@@ -53,17 +54,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.updateStatus()
             self.visibleMenu?.update()
         }
+        settings.updates.badgeChanged = { [weak self] in
+            self?.updateStatusIcon()
+            self?.visibleMenu?.update()
+        }
         settings.start()
+        updateStatusIcon()
+        settings.updates.start()
         if !prefs.value.onboarded { showSettings() }
     }
 
-    private func updateStatus() {
-        if lastPause != settings.paused {
-            status.button?.image = Brand.menuIcon(paused:settings.paused)
+    private func updateStatusIcon() {
+        let unread = settings.updates.unread
+        if lastPause != settings.paused || lastUnread != unread {
+            status.button?.image = Brand.menuIcon(paused:settings.paused,unread:unread)
             lastPause = settings.paused
+            lastUnread = unread
         }
+        let title = unread ? tr("StageLeft, доступно обновление","StageLeft, update available"):"StageLeft"
+        status.button?.setAccessibilityLabel(title)
+        status.button?.toolTip = settings.message.isEmpty ? title:settings.message
+    }
+
+    private func updateStatus() {
+        updateStatusIcon()
         let message = settings.message
-        status.button?.toolTip = message.isEmpty ? "StageLeft":message
         if let window {
             let theme = prefs.value.theme
             window.appearance = theme == .system ? nil:NSAppearance(named:theme == .dark ? .darkAqua:.aqua)
@@ -129,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     item(access.keyboard ? tr("Сочетание ","Shortcut ") + v.shortcut.display:
                         tr("Сочетание недоступно","Shortcut unavailable"))
                     if v.switchesApps && settings.engine.keyboard.switchesApps {
-                        item(tr("Приложения  ⌥Tab","Applications  ⌥Tab"))
+                        item(tr("Приложения  ","Applications  ") + v.applicationShortcut.title)
                     }
                 }
                 if !access.images && ((v.dock.enabled && v.dock.style != .list) || (v.keyboard.enabled && v.keyboard.style != .list)) {
@@ -138,6 +153,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
         menu.addItem(.separator())
+        if let latest = settings.updates.available, prefs.value.onboarded {
+            item(tr("Доступна StageLeft \(latest.version)…","StageLeft \(latest.version) available…"),#selector(showUpdates))
+        }
         item(tr("Настройки…","Settings…"),#selector(showSettings),key:",")
         if prefs.value.onboarded {
             item(settings.paused ? tr("Возобновить","Resume"):tr("Приостановить","Pause"),#selector(pause))
@@ -148,6 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pause() { settings.togglePause() }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func showUpdates() {
+        settings.page = .updates
+        showSettings()
+    }
 
     @objc private func showSettings() {
         if window == nil {
@@ -177,6 +200,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidBecomeActive(_ notification:Notification) {
         if window?.isVisible == true { settings.refresh(retry:true) }
+    }
+    func windowDidBecomeKey(_ notification:Notification) {
+        settings.acknowledgeUpdateIfVisible()
     }
     func applicationDidResignActive(_ notification:Notification) {
         settings.stopRecording()

@@ -15,7 +15,7 @@ struct Render {
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
         let prefs = Preferences(defaults:defaults)
-        let settings = SettingsModel(prefs)
+        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.2"))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:870,height:736),
             styleMask:[.borderless],backing:.buffered,defer:false)
         window.isOpaque = false
@@ -53,7 +53,7 @@ struct Render {
             let prefix = theme.rawValue+"-"
             try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+"welcome")
             options.keyboard.enabled = true
-            options.switchApps = true
+            options.applicationShortcut = .option
             options.onboarded = true
             prefs.value = options
             settings.page = .general
@@ -73,11 +73,26 @@ struct Render {
                 settings.page = page
                 try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+page.rawValue)
             }
+            defaults.set("v0.2.3",forKey:"releaseTag")
+            defaults.set(Date(timeIntervalSince1970:1798106400),forKey:"releaseCheckedAt")
+            let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.2"))
+            sample.access = settings.access
+            sample.page = .updates
+            try save(SettingsView(model:sample,prefs:prefs),790,555,prefix+"updates-available")
+            defaults.removeObject(forKey:"releaseTag")
+            defaults.removeObject(forKey:"releaseCheckedAt")
+            options.applicationShortcut = .command
+            prefs.value = options
+            settings.page = .keyboard
+            try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+"keyboard-command")
+            options.applicationShortcut = .option
+            prefs.value = options
             settings.access = .init()
             let apps = ["com.apple.Safari","com.apple.Terminal","com.apple.mail","com.apple.finder",
                         "com.apple.Notes","com.apple.iCal","com.apple.Preview","com.apple.Maps"]
             let names = ["Safari","Terminal","Mail","Finder","Notes","Calendar","Preview","Maps"]
-            for mode in ["apps","windows","list","small","many","empty","blocked"] {
+            for mode in ["apps","windows","list","small","many","empty","blocked","command"] {
+                options.applicationShortcut = mode == "command" ? .command:.option
                 let picker = PickerState()
                 let area = CGSize(width:mode == "small" ? 350:1024,height:mode == "small" ? 320:700)
                 options.keyboard.style = mode == "list" ? .list:.strip

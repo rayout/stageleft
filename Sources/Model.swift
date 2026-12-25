@@ -73,6 +73,26 @@ struct Shortcut: Codable, Equatable {
         key == code && (flags & Self.mask & ~Self.shift) == modifiers
     }
 }
+enum AppShortcut: String, Codable, CaseIterable {
+    case off, option, command
+
+    var modifier: UInt64 {
+        switch self {
+        case .off: return 0
+        case .option: return Shortcut.option
+        case .command: return Shortcut.command
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .off: return ""
+        case .option: return "⌥"
+        case .command: return "⌘"
+        }
+    }
+}
+
 struct Options: Codable, Equatable {
     var keyboard = Profile(enabled: false, delay: 150)
     var dock = Profile()
@@ -82,11 +102,37 @@ struct Options: Codable, Equatable {
     var glass = false
     var motion = true
     var shortcut = Shortcut()
-    // Existing profiles keep their original keyboard shortcuts on upgrade.
+    // 0.2.1 stored a Boolean. Upgrading must never take over Command-Tab.
     var switchApps: Bool?
-    var switchesApps: Bool { keyboard.enabled && switchApps == true }
+    private var tabShortcut: AppShortcut?
+    var applicationShortcut: AppShortcut {
+        get { tabShortcut ?? (switchApps == true ? .option:.off) }
+        set {
+            tabShortcut = newValue
+            switchApps = nil
+        }
+    }
+    var switchesApps: Bool { keyboard.enabled && applicationShortcut != .off }
     var excluded = [String:Set<Invocation>]()
     var onboarded = false
+    // Missing in existing preferences. Upgrading must never opt a user in.
+    var rememberPreviews: Bool?
+    var preloadAtLaunch: Bool?
+    var usesImages:Bool {
+        onboarded && ((dock.enabled && dock.style != .list) || (keyboard.enabled && keyboard.style != .list))
+    }
+
+    private func canRemember(_ bundle:String) -> Bool {
+        usesImages && !bundle.isEmpty && excluded[bundle]?.isEmpty != false
+    }
+
+    func preloadAllowed(_ bundle:String) -> Bool {
+        preloadAtLaunch == true && canRemember(bundle)
+    }
+
+    func rememberAllowed(_ bundle:String) -> Bool {
+        rememberPreviews == true && canRemember(bundle)
+    }
     func allows(_ source: Invocation, _ bundle: String) -> Bool {
         (source == .dock ? dock : keyboard).enabled && excluded[bundle]?.contains(source) != true
     }

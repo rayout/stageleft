@@ -117,26 +117,26 @@ final class WindowPeek {
         }
     }
 
-    // A cold capture may finish after the dwell. Only use the live result.
+    // Both live and remembered frames must pass the same pixel-density gate.
     func imageReady(_ id:WindowID,in picker:PickerPanel) {
         guard let (pending,deadline) = waiting,pending == id,let card = card(id,in:picker),
-              !card.loading,card.rememberedAt == nil,let image = card.image,
+              !card.loading,let image = card.image,
               let screen = picker.panel.screen,
               let rect = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,
-                                          size:image.size,saved:false) else { return }
+                                          size:image.size,saved:card.rememberedAt != nil) else { return }
         waiting = nil
         let scale = screen.backingScaleFactor
         let pixels = min(2560,Int(ceil(max(rect.width,rect.height)*scale)))
         guard pixels >= 600 else { return }
         request = Task { @MainActor [weak self,weak picker] in
             guard !Task.isCancelled,let picker,
-                  let detail = await picker.thumbnails.detail(for:id,pixels:pixels) else { return }
+                  let detail = await picker.thumbnails.detail(for:id,pixels:pixels,rememberedAt:card.rememberedAt) else { return }
             let size = CGSize(width:detail.width,height:detail.height)
-            guard let box = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,size:size,saved:false),
+            guard let box = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,size:size,saved:card.rememberedAt != nil),
                   let frame = PeekLayout.sharpFrame(box,pixels:size,scale:scale) else { return }
             try? await Task.sleep(until:deadline,clock:.continuous)
             guard !Task.isCancelled,let self,picker.panel.screen == screen,
-                  let latest = self.card(id,in:picker),latest.image != nil,latest.rememberedAt == nil else { return }
+                  let latest = self.card(id,in:picker),latest.image === image,latest.rememberedAt == card.rememberedAt else { return }
             self.show(latest,image:NSImage(cgImage:detail,size:.zero),rect:frame,picker:picker,screen:screen)
         }
     }
