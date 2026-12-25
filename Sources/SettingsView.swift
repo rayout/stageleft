@@ -58,7 +58,7 @@ struct SettingsView: View {
             Image(nsImage:Brand.icon).resizable().frame(width:43,height:43)
             VStack(alignment:.leading,spacing:4) {
                 Text("StageLeft").font(.system(size:20,weight:.bold,design:.rounded))
-                Text((Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.2") + "  ·  Preview")
+                Text((Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.3") + "  ·  Preview")
                     .font(.system(size:11,weight:.medium)).foregroundStyle(muted)
             }
         }
@@ -115,7 +115,7 @@ struct SettingsView: View {
         case .disabled: return tr("Выключено","Off")
         case .needsAccess: return tr("Нужен доступ","Check permissions")
         case .partial: return tr("Работает частично","Partly available")
-        case .ready: return previewRequested && !model.access.images ? tr("Без миниатюр","Titles only"):tr("Работает","Running")
+        case .ready: return prefs.value.requestsImages && !model.access.images ? tr("Без миниатюр","Titles only"):tr("Работает","Running")
         }
     }
     var statusColor: Color { model.paused ? muted : ready ? p.tint:.orange }
@@ -198,7 +198,7 @@ struct SettingsView: View {
             }
         }
         permissions
-        if PreviewCapture.supported || prefs.value.rememberPreviews == true || prefs.value.preloadAtLaunch == true {
+        if prefs.value.requestsImages && (PreviewCapture.supported || prefs.value.rememberPreviews == true || prefs.value.preloadAtLaunch == true) {
             block {
                 row(tr("Подготовить при запуске","Preload at launch"),
                     tr("Один снимок каждого доступного окна при включении и запуске StageLeft. Приложения из исключений пропускаются. Кадры хранятся только в памяти до закрытия окна, паузы, блокировки или отзыва доступа.",

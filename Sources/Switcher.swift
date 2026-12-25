@@ -119,7 +119,8 @@ final class Switcher {
                 Access.allowed("com.apple.dock") { me.dock.start(me) }
         }
         watch(NSWorkspace.activeSpaceDidChangeNotification) { me,_ in
-            if !me.activation.busy { me.cancel() }
+            if me.activation.busy { me.activation.movedToSpace() }
+            else { me.cancel() }
             me.refreshFront()
         }
         for name in [NSWorkspace.willSleepNotification,NSWorkspace.screensDidSleepNotification,NSWorkspace.sessionDidResignActiveNotification] {
@@ -179,7 +180,7 @@ final class Switcher {
                 self?.cancel()
             }
             localWatch = NSEvent.addLocalMonitorForEvents(matching:mask) { [weak self] event in
-                if let self, event.window !== self.picker.panel { self.cancel() }
+                if let self, event.window !== self.picker.panel { self.activation.cancel(); self.cancel() }
                 return event
             }
         }

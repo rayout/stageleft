@@ -18,15 +18,7 @@ actor PreviewCapture {
     // Both sides must agree on geometry, owner and window layer. Never
     // choose arbitrarily between two windows at the same position.
     static func match(_ bounds:CGRect,title:String,rows:[WindowImageRef]) -> CGWindowID? {
-        guard bounds.width > 4,bounds.height > 4 else { return nil }
-        let matches = rows.filter { row in
-            abs(bounds.minX-row.bounds.minX) <= 1 && abs(bounds.minY-row.bounds.minY) <= 1 &&
-            abs(bounds.width-row.bounds.width) <= 1 && abs(bounds.height-row.bounds.height) <= 1
-        }
-        let names = matches.filter { !title.isEmpty && WindowMenu.titleKey($0.title) == WindowMenu.titleKey(title) }
-        if names.count == 1 { return names[0].id }
-        guard matches.count == 1,let row = matches.first,title.isEmpty || row.title.isEmpty else { return nil }
-        return row.id
+        WindowImageRef.match(title:title,bounds:bounds,unique:false,rows:rows)?.id
     }
 
     private static func surfaces(_ owner:pid_t) -> [WindowImageRef] {
@@ -47,7 +39,23 @@ actor PreviewCapture {
         var pid:pid_t = 0
         guard !Task.isCancelled, element.role == kAXWindowRole,element.subrole == kAXStandardWindowSubrole,
               !element.minimized,AXUIElementGetPid(element,&pid) == .success,pid == owner.processIdentifier,
-              let bounds = element.rect,let id = Self.match(bounds,title:element.name,rows:rows) else { return nil }
+              let bounds = element.rect else { return nil }
+        let title = element.name
+        var number = Self.match(bounds,title:title,rows:rows)
+        if number == nil,!title.isEmpty,rows.contains(where:{ WindowMenu.titleKey($0.title).hasSuffix(": "+WindowMenu.titleKey(title)) }) {
+            let menu = WindowMenu.items(of:Access.element(pid)).map(\.name)
+            let numbered = WindowMenu.numberedTitles(menu:menu,windows:[title])[0]
+            if numbered != title { number = Self.match(bounds,title:numbered,rows:rows) }
+        }
+        guard let id = number,let row = rows.first(where:{ $0.id == id }) else { return nil }
+        if title.isEmpty || row.title.isEmpty {
+            guard let siblings = Access.element(pid).read(kAXWindowsAttribute,as:[AXUIElement].self),
+                  siblings.contains(where:element.matches),
+                  !siblings.contains(where:{ other in
+                      !element.matches(other) && (WindowImageRef.sameFrame(bounds,other.rect) ||
+                          (!row.title.isEmpty && WindowMenu.titleKey(other.name) == WindowMenu.titleKey(row.title)))
+                  }) else { return nil }
+        }
         return PreviewWindow(target:WindowTarget(owner:owner,element:element),id:id)
     }
 

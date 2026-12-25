@@ -2,15 +2,15 @@
 
 Наведите на значок в Dock, чтобы увидеть окна приложения. Выберите нужное окно мышью или с клавиатуры.
 
-[Сайт](https://rayout.github.io/stageleft/ru/) · [Скачать для Mac](https://github.com/rayout/stageleft/releases/tag/v0.2.2) · [Ролик за 32 секунды](https://rayout.github.io/stageleft/ru/assets/stageleft-film.mp4) · [English](README.md)
+[Сайт](https://rayout.github.io/stageleft/ru/) · [Скачать для Mac](https://github.com/rayout/stageleft/releases/tag/v0.2.3) · [Ролик за 32 секунды](https://rayout.github.io/stageleft/ru/assets/stageleft-film.mp4) · [English](README.md)
 
 ![Три окна в ленте StageLeft над значком в Dock](docs/ru/assets/previews.jpg)
 
 ## Первый запуск
 
-1. Скачайте [универсальный DMG](https://github.com/rayout/stageleft/releases/download/v0.2.2/StageLeft-0.2.2-universal.dmg) или [ZIP](https://github.com/rayout/stageleft/releases/download/v0.2.2/StageLeft-0.2.2-universal.zip). Перетащите StageLeft в «Программы» и откройте его.
+1. Скачайте [универсальный DMG](https://github.com/rayout/stageleft/releases/download/v0.2.3/StageLeft-0.2.3-universal.dmg) или [ZIP](https://github.com/rayout/stageleft/releases/download/v0.2.3/StageLeft-0.2.3-universal.zip). Перетащите StageLeft в «Программы» и откройте его.
 2. Выберите Dock, клавиатуру или оба способа. Нажмите **«Настроить доступ…»**. Для поиска и переключения окон нужен Универсальный доступ. Если macOS предлагает выбрать отдельные приложения, добавьте нужные программы и системный Dock для наведения.
-3. Для миниатюр разрешите запись экрана. Без этого доступа можно выбирать окна по заголовкам. Вернитесь в StageLeft и проверьте доступ. Если macOS попросит перезапустить приложение, откройте ту же копию.
+3. При первом запуске выберите «Только названия», чтобы переключать окна без доступа к записи экрана. Для миниатюр разрешите запись экрана. Вернитесь в StageLeft и проверьте доступ. Если macOS попросит перезапустить приложение, откройте ту же копию.
 
 Сборка рассчитана на macOS 14 и новее, Apple silicon и Intel. Эта предварительная версия подписана локально и не прошла нотариальную проверку Apple. macOS может заблокировать запуск или повторно запросить разрешения после обновления. Можно [собрать приложение на своём Mac](#сборка-из-исходников).
 

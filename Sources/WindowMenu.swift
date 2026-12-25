@@ -9,6 +9,28 @@ enum WindowMenu {
         title.replacingOccurrences(of:"\u{00a0}",with:" ")
     }
 
+    // Some browsers number the entire Window menu and the corresponding
+    // server surfaces, but not AXWindow titles. Preserve real document
+    // numbers. Only a complete sequence and a unique pair can add a prefix.
+    static func numberedTitles(menu:[String],windows:[String]) -> [String] {
+        guard menu.count > 1,!windows.isEmpty else { return windows }
+        var prefixes = [String:String]()
+        for (index,title) in menu.enumerated() {
+            let prefix = "\(index+1): "
+            guard title.hasPrefix(prefix) else { return windows }
+            let key = titleKey(String(title.dropFirst(prefix.count)))
+            prefixes[key] = prefixes[key] == nil ? prefix:""
+        }
+        let originals = Set(menu.map(titleKey))
+        let counts = Dictionary(grouping:windows,by:titleKey)
+        return windows.map { title in
+            let key = titleKey(title)
+            guard !key.isEmpty,!originals.contains(key),counts[key]?.count == 1,
+                  let prefix = prefixes[key],!prefix.isEmpty,counts[prefix+key] == nil else { return title }
+            return prefix+title
+        }
+    }
+
     static func pairedTitles(menu:[String],windows:[String]) -> [String] {
         let groups = Dictionary(grouping:windows,by:titleKey)
         let counts = Dictionary(grouping:menu,by:titleKey)
@@ -44,10 +66,15 @@ enum WindowMenu {
         }
     }
 
-    static func unique(_ title: String, in app: AXUIElement) -> AXUIElement? {
+    static func uniqueIndex(_ title:String, in names:[String]) -> Int? {
+        guard !title.isEmpty else { return nil }
+        let key = titleKey(title)
+        let matches = names.indices.filter { titleKey(names[$0]) == key }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    static func unique(_ title:String, in app:AXUIElement) -> AXUIElement? {
         let rows = items(of:app)
-        let names = pairedTitles(menu:rows.map(\.name),windows:[title])
-        let indices = names.indices.filter { names[$0] == title }
-        return indices.count == 1 ? rows[indices[0]] : nil
+        return uniqueIndex(title,in:rows.map(\.name)).map { rows[$0] }
     }
 }

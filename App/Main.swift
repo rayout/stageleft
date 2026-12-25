@@ -147,7 +147,7 @@ enum StageLeft {
                         item(tr("Приложения  ","Applications  ") + v.applicationShortcut.title)
                     }
                 }
-                if !access.images && ((v.dock.enabled && v.dock.style != .list) || (v.keyboard.enabled && v.keyboard.style != .list)) {
+                if !access.images && v.requestsImages {
                     item(tr("Без миниатюр","No thumbnails"))
                 }
             }

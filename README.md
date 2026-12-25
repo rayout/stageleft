@@ -2,15 +2,15 @@
 
 Preview an app’s windows in the Dock and switch between them with the keyboard.
 
-[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.2.2) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
+[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.2.3) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
 
 ![Three sample windows in the StageLeft picker above the Dock](docs/assets/previews.jpg)
 
 ## Get started
 
-1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.2.2/StageLeft-0.2.2-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.2.2/StageLeft-0.2.2-universal.zip). Move StageLeft to Applications and open it.
+1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.2.3/StageLeft-0.2.3-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.2.3/StageLeft-0.2.3-universal.zip). Move StageLeft to Applications and open it.
 2. Enable the Dock, keyboard switching or both. Choose **Set up access…** to let StageLeft read and focus windows through Accessibility. Where macOS offers access per app, include the apps you want to switch and the system Dock for hover.
-3. Allow Screen Recording for thumbnails, or use the window list with titles alone. Return to StageLeft and check access. If macOS asks you to relaunch the app, open the same copy again.
+3. Choose “Titles only” during setup to switch windows without Screen Recording. Allow Screen Recording for previews. Return to StageLeft and check access. If macOS asks you to relaunch the app, open the same copy again.
 
 The download targets macOS 14 or later and includes Apple silicon and Intel binaries. This preview build is ad hoc signed and hasn’t been notarized by Apple. macOS may block it or ask for permissions again after an update. You can also [build it locally](#build-from-source).
 

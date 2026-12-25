@@ -55,6 +55,20 @@ struct AccessState: Equatable {
         return result
     }
 
+    // Selecting an app replaces the suggested Finder grant. Dock is a
+    // separate target only when hover is enabled and still needs access.
+    func requestTargets(for options:Options, selected:[String]? = nil) -> [String] {
+        guard options.keyboard.enabled || options.dock.enabled else { return [] }
+        let missing = missingTargets(for:options).filter { readiness($0) != .unavailable }
+        guard let selected else { return missing }
+        var result = [String]()
+        for id in selected where !id.isEmpty && id != "com.apple.dock" && !result.contains(id) {
+            result.append(id)
+        }
+        if missing.contains("com.apple.dock") { result.append("com.apple.dock") }
+        return result
+    }
+
     func availability(for options:Options) -> Availability {
         guard options.keyboard.enabled || options.dock.enabled else { return .disabled }
         guard hasWindowTarget else { return .needsAccess }
@@ -66,9 +80,10 @@ struct AccessState: Equatable {
     }
 
     static func read(for options:Options) -> Self {
+        guard options.dock.enabled || options.keyboard.enabled else { return Self() }
         let control = AXIsProcessTrusted()
-        var state = Self(control:control,images:CGPreflightScreenCaptureAccess())
-        guard control, options.dock.enabled || options.keyboard.enabled else { return state }
+        var state = Self(control:control,images:options.requestsImages && CGPreflightScreenCaptureAccess())
+        guard control else { return state }
         if #available(macOS 27.3, *) {
             state.full = Access.allowed(kAXTrustedCheckTargetAllApplications as String)
         } else { state.full = control }
@@ -109,6 +124,7 @@ final class SettingsModel: ObservableObject {
     private var revision = 0
     private var checkedDock = false
     private var checkedKeyboard = false
+    private var checkedImages = false
 
     @MainActor init(_ prefs:Preferences,updates:UpdateChecker? = nil) {
         self.prefs = prefs
@@ -138,7 +154,8 @@ final class SettingsModel: ObservableObject {
         // Moving a slider does not change macOS permissions. Recheck them on
         // activation or on demand, not once per intermediate preference value.
         access.keyboard = engine.keyboard.enabled
-        if checkedDock != prefs.value.dock.enabled || checkedKeyboard != prefs.value.keyboard.enabled {
+        if checkedDock != prefs.value.dock.enabled || checkedKeyboard != prefs.value.keyboard.enabled ||
+            checkedImages != prefs.value.requestsImages {
             refresh()
             return
         }
@@ -154,6 +171,7 @@ final class SettingsModel: ObservableObject {
         let options = prefs.value
         checkedDock = options.dock.enabled
         checkedKeyboard = options.keyboard.enabled
+        checkedImages = options.requestsImages
         revision &+= 1
         let token = revision
         // Never block the key filter or the menu on a target's AX response.
@@ -188,9 +206,10 @@ final class SettingsModel: ObservableObject {
     }
 
     func askControl(_ bundles:[String]? = nil) {
+        guard prefs.value.keyboard.enabled || prefs.value.dock.enabled else { return }
         var request: [String:Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true]
         if #available(macOS 27.3, *) {
-            let ids = bundles ?? access.missingTargets(for:prefs.value).filter { access.readiness($0) != .unavailable }
+            let ids = access.requestTargets(for:prefs.value,selected:bundles)
             guard !ids.isEmpty else { return }
             request[kAXTrustedCheckOptionTargetBundleIdentifier as String] = ids
         }
@@ -220,6 +239,7 @@ final class SettingsModel: ObservableObject {
     }
 
     func askImages() {
+        guard prefs.value.requestsImages, !access.images else { return }
         _ = CGRequestScreenCaptureAccess()
         refresh()
     }

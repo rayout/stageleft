@@ -118,8 +118,23 @@ struct Options: Codable, Equatable {
     // Missing in existing preferences. Upgrading must never opt a user in.
     var rememberPreviews: Bool?
     var preloadAtLaunch: Bool?
-    var usesImages:Bool {
-        onboarded && ((dock.enabled && dock.style != .list) || (keyboard.enabled && keyboard.style != .list))
+    var requestsImages:Bool {
+        (dock.enabled && dock.style != .list) || (keyboard.enabled && keyboard.style != .list)
+    }
+
+    var usesImages:Bool { onboarded && requestsImages }
+
+    // At first launch the two profiles share the choice, even if the second
+    // one is enabled later. Existing per-profile layouts remain independent.
+    mutating func setPreviews(_ enabled:Bool) {
+        if !onboarded || dock.enabled {
+            if !enabled { dock.style = .list }
+            else if dock.style == .list { dock.style = .strip }
+        }
+        if !onboarded || keyboard.enabled {
+            if !enabled { keyboard.style = .list }
+            else if keyboard.style == .list { keyboard.style = .strip }
+        }
     }
 
     private func canRemember(_ bundle:String) -> Bool {

@@ -142,7 +142,19 @@ struct NativeTest {
                     case "restore": target?.deminiaturize(nil)
                     case "hide": NSApp.hide(nil)
                     case "front": target?.makeKeyAndOrderFront(nil)
+                    case "cover":
+                        if let frame = sample["Birch"]?.frame { target?.setFrame(frame,display:true) }
+                        target?.makeKeyAndOrderFront(nil)
                     case "equal": target?.title = letters[0]
+                    case "mail":
+                        for (index,title) in ["Inbox","Message","","Message"].enumerated() {
+                            guard let w = sample[letters[index]] else { continue }
+                            w.title = title
+                            if index == 3,let frame = sample["Birch"]?.frame {
+                                w.setFrameOrigin(CGPoint(x:frame.minX,y:frame.minY-frame.height-22))
+                            }
+                        }
+                    case "private": target?.sharingType = .none
                     case "disable": target?.standardWindowButton(.closeButton)?.isEnabled = false
                     case "rename": target?.title = words.last ?? ""
                     case "close": target?.close()
@@ -294,7 +306,14 @@ struct NativeTest {
         prefs.value.onboarded = true
         prefs.value.dock.enabled = false
         let engine = Switcher(prefs)
-        engine.configure()
+        let crossings = CommandLine.arguments.contains("--crossings")
+        if crossings {
+            // Listen for real Space changes. Keep both global input hooks off.
+            engine.start()
+            prefs.changed = nil
+            prefs.value.keyboard.style = .list
+            prefs.value.dock.style = .list
+        } else { engine.configure() }
         defer { engine.stop() }
         let picker = engine.picker
         picker.panel.ignoresMouseEvents = true
@@ -303,6 +322,14 @@ struct NativeTest {
         prefs.value.dock.enabled = true
         engine.keyboard.accept = { owner.isActive && !owner.isTerminated }
         engine.notice = { print("Switch error",$0); failed = true }
+        let titles = CommandLine.arguments.contains("--titles")
+        if titles {
+            prefs.value.setPreviews(false)
+            prefs.value.rememberPreviews = true
+            prefs.value.preloadAtLaunch = true
+            picker.thumbnails.memory.configure(settings:prefs.value,running:true,apps:[owner])
+            picker.thumbnails.memory.focus(owner)
+        }
         func scan() async -> [Candidate] {
             await withCheckedContinuation { reply in
                 engine.catalog.queue.async(execute:DispatchWorkItem {
@@ -330,6 +357,62 @@ struct NativeTest {
               let c = start.first(where:{ $0.title == "Cedar" }), !engine.keyboard.enabled else {
             print("Missing initial MRU pair"); failed = true; return
         }
+        if crossings {
+            let count = CommandLine.arguments.contains("--twenty") ? 20:2
+            let anchor = Anchor(edge:.bottom,icon:CGRect(x:screen.frame.midX,y:0,width:40,height:40),display:screen)
+            send("full Amber")
+            await wait(1.95)
+            for step in 0..<count {
+                let expected = step.isMultiple(of:2) ? b:a
+                let dock = [0,3].contains(step%4)
+                guard owner.isActive, !failed, !engine.activation.busy,
+                      a.window?.read("AXFullScreen",as:Bool.self) == true else {
+                    print("Fixture left the test Space");failed = true;break
+                }
+                if step%4 == 0 { engine.catalog.clear() }
+                let rows = await scan()
+                guard let target = rows.first(where:{ $0.title == expected.title }), target.isOtherSpace else {
+                    print("Missing off-Space target",expected.title);failed = true;break
+                }
+                if dock { engine.hover(owner,at:anchor) } else { press(50) }
+                for _ in 0..<64 where !picker.shown { await wait(0.02) }
+                guard picker.shown, let id = picker.model.cards.first(where:{ $0.title == expected.title })?.id else {
+                    print("Missing card",step);failed = true;break
+                }
+                if dock { picker.model.click(id) }
+                else {
+                    for _ in 0..<4 where picker.model.selected != id { press(50) }
+                    guard picker.model.selected == id else { print("Selection failed");failed = true;break }
+                    release()
+                }
+                let started = ProcessInfo.processInfo.systemUptime
+                if step.isMultiple(of:2) {
+                    await wait(0.43)
+                    for _ in 0..<16 where !b.focused { await wait(0.02) }
+                    guard b.focused, engine.activation.busy else { print("Missed transition");failed = true;break }
+                    send("cover Cedar")
+                    for _ in 0..<24 where !c.focused && engine.activation.busy { await wait(0.01) }
+                    guard c.focused else { print("No competing key window");failed = true;break }
+                }
+                for _ in 0..<100 where engine.activation.busy { await wait(0.04) }
+                await wait(0.14)
+                let after = await scan()
+                let correct = !failed && !engine.activation.busy && !picker.shown &&
+                    NSWorkspace.shared.frontmostApplication == owner && expected.focused &&
+                    after.first(where:\.selected)?.window?.matches(expected.window) == true
+                print("Crossing",step+1,dock ? "Dock":"Keyboard",expected.title,target.window == nil ? "cold":"known",
+                      Int((ProcessInfo.processInfo.systemUptime-started)*1000),"ms",correct ? "PASS":"FAIL")
+                send("report")
+                guard correct else { failed = true;break }
+            }
+            engine.cancel()
+            engine.activation.cancel()
+            if owner.isActive, a.focused, a.window?.read("AXFullScreen",as:Bool.self) == true {
+                send("full Amber")
+                await wait(1.9)
+            }
+            return
+        }
         press(50); release()
         await wait(0.8)
         check(b.focused && !picker.shown && picker.thumbnails.captureCount == 0,"quick A to B without panel")
@@ -339,8 +422,15 @@ struct NativeTest {
         press(50)
         await wait(0.45)
         check(picker.shown && picker.model.cards.count == 4 && picker.model.selected == b.id,"hold and preview")
+        if titles { check(picker.model.style == .list && picker.thumbnails.captureCount == 0,"keyboard titles only") }
         let peek = CommandLine.arguments.contains("--peek")
         if peek {
+            // A refresh replaces an existing thumbnail. Start the dwell
+            // clock only when the first frame is available.
+            for _ in 0..<600 where picker.model.cards.contains(where:{ $0.id == b.id && $0.loading }) {
+                await wait(0.02)
+            }
+            picker.model.clearPointer()
             picker.model.point(at:b.id,inside:true)
             await wait(0.23)
             check(!picker.peek.shown && a.focused,"no premature peek")
@@ -348,11 +438,22 @@ struct NativeTest {
             await wait(0.28)
             check(!picker.peek.shown,"mouseleave cancels dwell")
             picker.model.point(at:b.id,inside:true)
+            // Same hovered window, new image between detail preparation and
+            // the 400 ms dwell deadline. No additional pointer movement.
+            await wait(0.315)
+            if let i = picker.model.cards.firstIndex(where:{ $0.id == b.id }),
+               let frame = picker.model.cards[i].liveFrame {
+                picker.model.cards[i].image = NSImage(cgImage:frame,size:.zero)
+                picker.model.cards[i].liveFrame = frame
+                picker.thumbnails.onReady(b.id)
+            } else { check(false,"missing source to refresh") }
             for _ in 0..<115 where !picker.peek.shown { await wait(0.01) }
             check(picker.peek.shown && picker.peek.target == b.id && picker.model.selected == b.id &&
                   picker.peek.overlay?.ignoresMouseEvents == true && picker.peek.overlay?.canBecomeKey == false &&
                   picker.peek.overlay?.level.rawValue == picker.panel.level.rawValue-1 && a.focused,
-                  "keyboard peek leaves focus unchanged")
+                  "stationary pointer follows a refreshed frame and preserves focus")
+            check(picker.panel.sharingType == .none && picker.peek.overlay?.sharingType == NSWindow.SharingType.none,
+                  "picker and large preview exclude capture by default")
         }
         press(53); release()
         await wait(0.15)
@@ -370,7 +471,16 @@ struct NativeTest {
         engine.showHover(owner,at:anchor)
         await wait(0.18)
         print("Dock images",picker.model.cards.filter { $0.image != nil }.count,"of",picker.model.cards.count)
+        if titles {
+            check(picker.model.style == .list && picker.thumbnails.captureCount == 0 &&
+                  picker.thumbnails.memory.count == 0 && picker.model.cards.allSatisfy { !$0.loading && $0.image == nil },
+                  "Dock titles without snapshots, preload or cache")
+        }
         if peek {
+            for _ in 0..<125 where picker.model.cards.contains(where:\.loading) { await wait(0.02) }
+            // SwiftUI can deliver a real hover when the transparent fixture
+            // appears under the pointer. Start the timed gesture from outside.
+            picker.model.clearPointer()
             let selected = picker.model.selected
             let calls = picker.thumbnails.captureCount
             picker.model.point(at:a.id,inside:true)
@@ -395,6 +505,19 @@ struct NativeTest {
             check(picker.peek.shown,"return to tile")
             if let i = picker.model.cards.firstIndex(where:{ $0.id == a.id }) {
                 let old = picker.model.cards[i]
+                picker.model.clearPointer()
+                let reuse = await picker.thumbnails.existingFrame(for:a.id)
+                check((reuse?.width ?? 0) >= 600,"full-density card is reusable")
+                picker.model.cards[i].image = nil
+                picker.model.cards[i].loading = true
+                picker.model.point(at:a.id,inside:true)
+                await wait(0.47)
+                check(!picker.peek.shown,"late frame does not dim an empty screen")
+                picker.model.cards[i] = old
+                picker.thumbnails.onReady(a.id)
+                for _ in 0..<70 where !picker.peek.shown { await wait(0.01) }
+                check(picker.peek.shown && picker.peek.target == a.id && a.focused,"late frame without mouse movement")
+                picker.model.clearPointer()
                 picker.model.cards[i].image = NSImage(size:CGSize(width:192,height:132))
                 picker.model.cards[i].rememberedAt = Date()
                 let before = picker.thumbnails.captureCount
@@ -455,7 +578,7 @@ struct NativeTest {
         refresh()
         prefs.value.preloadAtLaunch = true
         refresh()
-        for _ in 0..<250 where memory.preparing { await wait(0.01) }
+        for _ in 0..<600 where memory.preparing { await wait(0.02) }
         check(memory.count == 4 && !memory.preparing && !picker.shown,"one startup pass, four windows")
         refresh()
         check(!memory.preparing,"no repeat on configure")
@@ -468,7 +591,7 @@ struct NativeTest {
         engine.showHover(owner,at:anchor)
         check(picker.shown && picker.model.cards.map(\.id) == staged.map(\.id) &&
               picker.model.cards.allSatisfy { $0.image != nil },"no first-frame spinner")
-        for _ in 0..<100 where picker.model.cards.contains(where:\.loading) { await wait(0.01) }
+        for _ in 0..<500 where picker.model.cards.contains(where:\.loading) { await wait(0.02) }
         check(thumbs.captureCount == 4 && picker.model.cards.allSatisfy { $0.image != nil && $0.rememberedAt == nil },
               "one refresh per window, live wins")
         engine.cancel()
@@ -520,6 +643,13 @@ struct NativeTest {
         // The child isn't in the launch set. Discover it on focus using
         // the production policy, without subscribing to real app changes.
         func configure() { memory.configure(settings:prefs.value,running:true,apps:[]) }
+        // Time only the cache population here. The reveal and dwell deadlines
+        // below are independent of macOS starting its screenshot service.
+        func awaitSnapshots(_ store:FocusedPreviews,_ count:Int = 1) async {
+            let start = ProcessInfo.processInfo.systemUptime
+            for _ in 0..<600 where store.count < count { await wait(0.02) }
+            print("Focus cache count",store.count,"ms",Int((ProcessInfo.processInfo.systemUptime-start)*1000))
+        }
         configure()
         defer { memory.configure(settings:prefs.value,running:false) }
         guard let a = await scan().first(where:{ $0.title == "Amber" }), a.focused,
@@ -532,7 +662,7 @@ struct NativeTest {
         check(memory.count == 0,"cancel before capture")
         memory.focus(owner)
         memory.focus(owner)
-        await wait(0.8)
+        await awaitSnapshots(memory)
         let saved = await memory.preview(a,hiddenOnly:false)
         let first = saved?.date
         check(first != nil && memory.count == 1,"foreground snapshot")
@@ -545,6 +675,30 @@ struct NativeTest {
         memory.focus(owner)
         await wait(0.55)
         check(await memory.preview(a,hiddenOnly:false)?.date == first,"deduplicate focus")
+        if CommandLine.arguments.contains("--peek-spaces") {
+            send("front Birch")
+            await wait(0.38)
+            send("full Birch")
+            await wait(1.95)
+            if let remote = await scan().first(where:{ $0.id == a.id }),remote.isOtherSpace,
+               remote.window?.matches(a.window) == true,b.focused {
+                let picker = engine.picker
+                picker.panel.alphaValue = 0
+                picker.panel.ignoresMouseEvents = true
+                picker.present([remote],selection:remote.id,options:prefs.value,anchor:nil)
+                picker.model.point(at:remote.id,inside:true)
+                for _ in 0..<105 where !picker.peek.shown { await wait(0.015) }
+                check(picker.model.cards.first?.rememberedAt == first && picker.peek.shown &&
+                      picker.peek.target == remote.id && b.focused && thumbnails.captureCount == 0,
+                      "other Space uses only the verified prior snapshot")
+                picker.hide()
+            } else { check(false,"missing retained off-Space AX identity") }
+            if b.window?.read("AXFullScreen",as:Bool.self) == true {
+                send("full Birch")
+                await wait(1.95)
+            }
+            return
+        }
         send("equal Birch")
         send("front Birch")
         await wait(0.5)
@@ -553,7 +707,7 @@ struct NativeTest {
         }
         check(await memory.preview(b,hiddenOnly:false) == nil,"no fallback by title")
         memory.focus(owner)
-        await wait(0.8)
+        await awaitSnapshots(memory,2)
         check(memory.count == 2,"independent same-title snapshots")
         send("min Amber")
         await wait(0.8)
@@ -614,7 +768,7 @@ struct NativeTest {
         model.cards[0].image = nil // Simulate a miss during the stage transition.
         let prior = thumbnails.captureCount
         memory.focus(owner)
-        await wait(0.8)
+        await awaitSnapshots(memory)
         check(memory.count == 1,"resume")
         check(model.cards[0].image != nil && model.cards[0].rememberedAt != nil &&
               thumbnails.captureCount == prior,"focus fills a missing card without reopening")
@@ -622,7 +776,7 @@ struct NativeTest {
         check(memory.count == 0 && model.cards[0].image == nil,"termination")
         thumbnails.clear()
         memory.focus(owner)
-        await wait(0.75)
+        await awaitSnapshots(memory)
         let populated = memory.count == 1
         // Call only this instance's handler. Never lock the real session.
         engine.lock()
@@ -631,11 +785,96 @@ struct NativeTest {
         let restricted = FocusedPreviews(screenAccess:{ permission })
         restricted.configure(settings:prefs.value,running:true,apps:[])
         restricted.focus(owner)
-        await wait(0.75)
+        await awaitSnapshots(restricted)
         let before = restricted.count
         permission = false
         await wait(1.25)
         check(before == 1 && restricted.count == 0,"simulated revocation with picker closed")
+    }
+
+    // Test only the disposable app. Never enumerate a user's mailbox or
+    // print a document title. Match every screenshot to its real server ID.
+    @MainActor static func testMail(_ owner:NSRunningApplication,catalog:Catalog,windows:[Candidate]) async {
+        guard owner.processIdentifier == child.processIdentifier,owner.bundleIdentifier == identifier,
+              CGPreflightScreenCaptureAccess() else { failed = true; return }
+        func check(_ condition:Bool,_ label:String) {
+            print("Mail fixture",label,condition ? "PASS":"FAIL")
+            if !condition { failed = true }
+        }
+        send("mail")
+        await wait(0.55)
+        let snapshot = await withCheckedContinuation { reply in
+            catalog.queue.async(execute:DispatchWorkItem { reply.resume(returning:catalog.scan(owner,forPicker:.grid)) })
+        }
+        let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly,kCGNullWindowID) as? [[String:Any]] ?? []
+        let own = rows.filter { $0[kCGWindowOwnerPID as String] as? pid_t == owner.processIdentifier &&
+                                $0[kCGWindowLayer as String] as? Int == 0 }
+        var candidates = [Candidate]()
+        var ids = [WindowID:CGWindowID]()
+        for (index,old) in windows.enumerated() {
+            guard let row = snapshot.windows.first(where:{ $0.window?.matches(old.window) == true }),
+                  row.selectable,let bounds = row.bounds,let target = row.handle,target.isValid else {
+                check(false,"missing live document"); return
+            }
+            let sources = own.filter { record in
+                guard let info = record[kCGWindowBounds as String] as? [String:Any] else { return false }
+                return CGRect(dictionaryRepresentation:info as CFDictionary) == bounds
+            }
+            guard sources.count == 1,let source = sources.first,
+                  let id = source[kCGWindowNumber as String] as? CGWindowID else {
+                check(false,"missing unique surface"); return
+            }
+            ids[row.id] = id
+            // AX can omit a title that the server has, or provide a draft
+            // title that the capture surface lacks. Force the portable path.
+            let title = index == 0 ? "" : index == 2 ? "Draft" : row.rawTitle
+            candidates.append(Candidate(id:row.id,app:owner,window:row.window,closeButton:nil,
+                captureID:nil,menu:row.menu,title:row.title,rawTitle:title,bounds:bounds,
+                minimized:false,fullScreen:false,selected:row.selected,isOtherSpace:false,selectable:true))
+        }
+        check(Set(ids.values).count == 4,"four distinct surfaces")
+        let picker = PickerPanel()
+        defer { picker.hide() }
+        var options = Options()
+        options.keyboard.style = .grid
+        func prepare(_ list:[Candidate]) async {
+            let start = ProcessInfo.processInfo.systemUptime
+            let reads = picker.thumbnails.captureCount
+            picker.prepare(list,selection:list.first?.id,options:options,anchor:nil)
+            var ready:Int?
+            for _ in 0..<500 where picker.model.cards.contains(where:\.loading) {
+                if ready == nil,picker.thumbnails.captureCount > reads {
+                    ready = Int((ProcessInfo.processInfo.systemUptime-start)*1000)
+                }
+                await wait(0.02)
+            }
+            print("Mail sources",list.map { picker.thumbnails.sources.sourceID(for:$0.id) == ids[$0.id] },
+                  "loading",picker.model.cards.filter(\.loading).count,"requests",picker.thumbnails.captureCount-reads,
+                  "first request ms",ready ?? -1,
+                  "ms",Int((ProcessInfo.processInfo.systemUptime-start)*1000))
+        }
+        await prepare(candidates)
+        for (i,candidate) in candidates.enumerated() {
+            let card = picker.model.cards.first { $0.id == candidate.id }
+            check(card?.image != nil && picker.thumbnails.sources.sourceID(for:candidate.id) == ids[candidate.id],
+                  ["list without AX title","first message","draft without server title","second message"][i])
+        }
+        picker.hide()
+        send("private Birch")
+        await wait(0.25)
+        let protected = candidates[1]
+        guard let id = ids[protected.id],
+              let record = (CGWindowListCopyWindowInfo(.optionIncludingWindow,id) as? [[String:Any]])?.first else {
+            check(false,"missing private window"); return
+        }
+        if record[kCGWindowSharingState as String] as? Int == 0 {
+            let previous = picker.thumbnails.captureCount
+            await prepare([protected])
+            let card = picker.model.cards.first
+            check(card?.enabled == true && card?.image == nil && card?.loading == false &&
+                  card?.previewNote.isEmpty == false,"private message selectable by title only")
+            check(picker.thumbnails.captureCount-previous <= 1,"no retry after sharing was withdrawn")
+        } else { print("Mail fixture system did not report a private window") }
     }
 
     @MainActor static func test() async {
@@ -648,7 +887,10 @@ struct NativeTest {
             failed = true; return
         }
         let catalog = Catalog()
-        let activation = Activation(catalog:catalog)
+        var newKeys:UInt32 = 0
+        let activation = Activation(catalog:catalog,keys:{
+            CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown) &+ newKeys
+        })
         activation.error = { print("Error",$0);failed = true }
         func scan() async -> Snapshot {
             await withCheckedContinuation { reply in
@@ -692,7 +934,25 @@ struct NativeTest {
             }
             let started = Date()
             activation.open(next,from:snap.windows.first(where:\.selected))
-            await wait(seconds)
+            if CommandLine.arguments.contains("--late-focus"), next.isOtherSpace, next.title == "Birch" {
+                // A window on the destination desktop becomes key after the
+                // first focus notification, without any further user input.
+                await wait(0.42)
+                while !b.focused && Date().timeIntervalSince(started) < 1 { await wait(0.025) }
+                guard b.focused else { print("First focus never arrived");failed = true;return }
+                send("cover Cedar")
+                await wait(0.085)
+                guard c.focused else { print("No competing focus");failed = true;return }
+                print("Competing focus",String(format:"%.2fs",Date().timeIntervalSince(started)))
+                if CommandLine.arguments.contains("--new-input") {
+                    newKeys &+= 1
+                    await wait(1.05)
+                    guard !activation.busy, c.focused else { print("Late focus stolen");failed = true;return }
+                    print("New input canceled recovery")
+                    return
+                }
+            }
+            await wait(max(0,seconds-Date().timeIntervalSince(started)))
             while activation.busy && Date().timeIntervalSince(started) < 5 { await wait(0.1) }
             if CommandLine.arguments.contains("--full") {
                 print("Verified after",String(format:"%.2f",Date().timeIntervalSince(started)))
@@ -702,6 +962,11 @@ struct NativeTest {
                 failed = true
             }
             await report("Choose "+candidate.title)
+        }
+        if CommandLine.arguments.contains("--mail") {
+            if !owner.isActive { await choose(a,seconds:1.15) }
+            await testMail(owner,catalog:catalog,windows:[a,b,c,d])
+            return
         }
         await report("Cold")
         if !owner.isActive { await choose(a,seconds:1.15) }

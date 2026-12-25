@@ -10,7 +10,7 @@ struct WindowTarget {
     }
 
     var hasFocus: Bool {
-        guard owner.isActive, !owner.isTerminated,
+        guard owner.isActive, !owner.isHidden, !owner.isTerminated,
               let focused = Access.element(owner.processIdentifier).focused else { return false }
         if element.matches(focused) { return !element.minimized }
         return focused.role == kAXSheetRole && element.matches(focused.child(kAXParentAttribute))
@@ -36,12 +36,29 @@ struct WindowTarget {
     }
 
     @discardableResult
-    func requestFocus() -> Bool {
-        guard isValid else { return false }
+    func requestFocus(ifCurrent current:()->Bool = { true }) -> Bool {
+        guard isValid, current() else { return false }
         if owner.isHidden { owner.unhide() }
-        if element.minimized && element.set(kAXMinimizedAttribute, false) != .success { return false }
-        if !owner.isActive { owner.activate(options: []) }
+        if element.minimized && (!current() || element.set(kAXMinimizedAttribute, false) != .success) { return false }
+        if !owner.isActive && current() { owner.activate(options: []) }
+        guard current() else { return false }
         let raised = element.perform(kAXRaiseAction)
-        return raised == .success || hasFocus
+        return raised == .success || raised == .cannotComplete || hasFocus
+    }
+
+    // A Space change can reorder the window after an initially successful
+    // menu action. Only a live, enumerated AX window is safe to raise again.
+    func restoreFocus(ifCurrent current:()->Bool) {
+        guard isValid, !owner.isHidden, !element.minimized,
+              let bundle = owner.bundleIdentifier, Access.allowed(bundle) else { return }
+        let ax = Access.element(owner.processIdentifier)
+        guard ax.windows.contains(where:{ element.matches($0) }), !hasFocus else { return }
+        if let top = ax.focused, top.role == kAXSheetRole || top.read(kAXModalAttribute,as:Bool.self) == true {
+            return
+        }
+        guard current() else { return }
+        element.set(kAXMainAttribute,true)
+        if !owner.isActive && current() { owner.activate(options:[]) }
+        if current() { element.perform(kAXRaiseAction) }
     }
 }

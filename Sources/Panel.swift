@@ -18,7 +18,10 @@ struct Card: Identifiable {
     let current: Bool
     var enabled = true
     var canClose = false
-    var image: NSImage?
+    // Keep the original pixels together with the live card. AppKit's cached
+    // Retina representation can be twice as wide as the actual capture.
+    var image: NSImage? { didSet { liveFrame = nil } }
+    var liveFrame: CGImage?
     var loading = false
     var rememberedAt: Date?
     var previewNote: String {
@@ -403,7 +406,7 @@ final class PickerPanel {
         }
         thumbnails.onUnavailable = { [weak self] id in
             guard let self, self.model.hover == id else { return }
-            self.peek.hide()
+            self.peek.invalidate(id)
         }
         thumbnails.onReady = { [weak self] id in
             guard let self else { return }

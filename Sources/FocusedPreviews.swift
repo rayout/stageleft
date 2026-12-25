@@ -199,7 +199,7 @@ final class FocusedPreviews {
         guard !Task.isCancelled, let entry = entries[id], entry.window.matches(target) else { return nil }
         guard state != .invalid, permitted(window.owner,initial:entry.initial) else { discard(id); return nil }
         if hiddenOnly && state == .visible && !candidate.minimized { return nil }
-        let preferSaved = candidate.minimized || (state == .hidden &&
+        let preferSaved = candidate.isOtherSpace || candidate.minimized || (state == .hidden &&
             (!entry.initial || max(entry.image.width,entry.image.height) >= 420))
         return (entry.image,entry.date,preferSaved)
     }

@@ -189,6 +189,11 @@ struct CoreTests {
         Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:1440,height:720),scale:2)
                      == CGRect(x:390,y:360,width:720,height:360))
         Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:1440,height:720),scale:1) == target)
+        let gap = CGRect(x:50,y:30,width:520,height:260)
+        Checks.check(PeekLayout.requestedPixels(gap,scale:1) == 600)
+        Checks.check(PeekLayout.requestedPixels(gap,scale:2) == 1040)
+        Checks.check(PeekLayout.sharpFrame(gap,pixels:CGSize(width:600,height:300),scale:1) == gap)
+        Checks.check(PeekLayout.sharpFrame(gap,pixels:CGSize(width:240,height:120),scale:1) == nil)
         let screen = CGRect(x:-1920,y:110,width:1920,height:1040)
         let wide = CGSize(width:1500,height:980)
         for panel in [CGRect(x:-1910,y:145,width:275,height:890),CGRect(x:-330,y:460,width:290,height:565),
@@ -862,6 +867,29 @@ struct CoreTests {
         // retrieve any windows.
         Checks.check(permission.availability(for:features) == .needsAccess)
         Checks.check(permission.missingTargets(for:features) == ["com.apple.finder","com.apple.dock"])
+        var firstRun = Options()
+        let selectedApps = ["example.editor","example.editor","com.apple.dock"]
+        Checks.check(firstRun.requestsImages && !firstRun.usesImages)
+        firstRun.setPreviews(false)
+        Checks.check(!firstRun.requestsImages && firstRun.keyboard.style == .list && firstRun.dock.style == .list)
+        Checks.check(permission.requestTargets(for:firstRun,selected:selectedApps) == ["example.editor","com.apple.dock"])
+        firstRun.dock.enabled = false
+        Checks.check(permission.requestTargets(for:firstRun,selected:selectedApps).isEmpty)
+        firstRun.keyboard.enabled = true
+        firstRun.onboarded = true
+        firstRun.rememberPreviews = true
+        firstRun.preloadAtLaunch = true
+        Checks.check(!firstRun.usesImages && !firstRun.rememberAllowed("example.editor") && !firstRun.preloadAllowed("example.editor"))
+        Checks.check(permission.requestTargets(for:firstRun,selected:selectedApps) == ["example.editor"])
+        Checks.check(permission.requestTargets(for:firstRun) == ["com.apple.finder"])
+        Checks.check(AccessState(otherTarget:true).missingTargets(for:firstRun).isEmpty)
+        Checks.check(AccessState(finder:.unavailable).requestTargets(for:firstRun).isEmpty)
+        firstRun.dock.style = .fan
+        firstRun.setPreviews(true)
+        Checks.check(firstRun.usesImages && firstRun.keyboard.style == .strip && firstRun.dock.style == .fan)
+        firstRun.setPreviews(false)
+        Checks.check(!firstRun.requestsImages && firstRun.keyboard.style == .list && firstRun.dock.style == .fan)
+        Checks.check(try! JSONDecoder().decode(Options.self,from:JSONEncoder().encode(firstRun)) == firstRun)
         permission.finder = .allowed
         Checks.check(permission.availability(for:features) == .partial)
         Checks.check(permission.missingTargets(for:features) == ["com.apple.dock"])
@@ -938,6 +966,15 @@ struct CoreTests {
         let bounds = CGRect(x:50,y:60,width:800,height:700)
         let plain = "Web — Яндекс Браузер"
         let spaced = "Web — Яндекс\u{00a0}Браузер"
+        let numbered = ["1: A","2: "+plain]
+        Checks.check(WindowMenu.numberedTitles(menu:numbered,windows:[spaced]) == ["2: "+spaced])
+        Checks.check(WindowMenu.numberedTitles(menu:numbered,windows:[spaced,"A"]) == ["2: "+spaced,"1: A"])
+        Checks.check(WindowMenu.numberedTitles(menu:numbered,windows:[plain,spaced]) == [plain,spaced])
+        Checks.check(WindowMenu.numberedTitles(menu:numbered,windows:["1: A","A"]) == ["1: A","A"])
+        Checks.check(WindowMenu.numberedTitles(menu:["1: A","2: A"],windows:["A"]) == ["A"])
+        Checks.check(WindowMenu.numberedTitles(menu:["1: A","3: B"],windows:["A"]) == ["A"])
+        Checks.check(WindowMenu.numberedTitles(menu:["1: A"],windows:["A"]) == ["A"])
+        Checks.check(WindowMenu.numberedTitles(menu:["A","2: B"],windows:["B"]) == ["B"])
         Checks.check(WindowMenu.pairedTitles(menu:[plain],windows:[spaced]) == [spaced])
         Checks.check(WindowMenu.pairedTitles(menu:[spaced],windows:[plain]) == [plain])
         Checks.check(WindowMenu.pairedTitles(menu:[plain,spaced],windows:[spaced]) == [plain,spaced])
@@ -945,6 +982,27 @@ struct CoreTests {
         Checks.check(WindowMenu.pairedTitles(menu:[plain,plain],windows:[spaced]) == [plain,plain])
         Checks.check(WindowMenu.pairedTitles(menu:["A  B"],windows:["A B"]) == ["A  B"])
         Checks.check(WindowMenu.pairedTitles(menu:["A-B","A"],windows:["A B","a"]) == ["A-B","A"])
+        Checks.check(WindowMenu.uniqueIndex(plain,in:["A",spaced]) == 1)
+        Checks.check(WindowMenu.uniqueIndex(spaced,in:[plain,spaced]) == nil)
+        Checks.check(WindowMenu.uniqueIndex("A",in:["A","A"]) == nil)
+        Checks.check(WindowMenu.uniqueIndex("",in:[""]) == nil)
+        var transition = FocusCheck(crossing:false)
+        Checks.check(transition.sample(at:0.09,focused:true,canRestore:true) == .wait)
+        transition.moved(at:0.18)
+        Checks.check(transition.sample(at:0.26,focused:true,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:0.45,focused:false,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:0.85,focused:false,canRestore:false) == .wait)
+        Checks.check(transition.sample(at:1.04,focused:false,canRestore:true) == .restore)
+        Checks.check(transition.sample(at:1.25,focused:false,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:1.45,focused:true,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:1.65,focused:true,canRestore:true) == .success)
+        var late = FocusCheck(crossing:true)
+        Checks.check(late.sample(at:0.38,focused:true,canRestore:true) == .wait)
+        late.moved(at:0.68)
+        Checks.check(late.sample(at:0.78,focused:false,canRestore:true) == .wait)
+        Checks.check(late.sample(at:1.12,focused:false,canRestore:false) == .wait)
+        Checks.check(late.sample(at:2.2,focused:false,canRestore:true) == .wait)
+        Checks.check(late.sample(at:2.7,focused:false,canRestore:true) == .failure)
         // A utility overlay is not a document, while a genuine dialog may
         // have no traffic lights and still be the only way to interact.
         Checks.check(!Catalog.independentDialog(focused:false,main:false,modal:false,controls:false))
@@ -973,6 +1031,18 @@ struct CoreTests {
         Checks.check(WindowImageRef.match(title:"A",bounds:bounds,unique:false,rows:refs) == nil)
         Checks.check(WindowImageRef.match(title:"A",bounds:nil,unique:true,rows:[refs[1]])?.id == 2)
         Checks.check(WindowImageRef.match(title:"B",bounds:bounds,unique:true,rows:refs) == nil)
+        let blank = WindowImageRef(id:3,title:"",bounds:bounds)
+        let offset = bounds.offsetBy(dx:0.5,dy:1)
+        Checks.check(WindowImageRef.match(title:"",bounds:offset,unique:true,rows:[refs[0]])?.id == 1)
+        Checks.check(WindowImageRef.match(title:"Draft",bounds:bounds,unique:true,rows:[blank])?.id == 3)
+        Checks.check(WindowImageRef.match(title:"",bounds:bounds,unique:true,rows:[blank])?.id == 3)
+        Checks.check(WindowImageRef.match(title:"",bounds:nil,unique:true,rows:[blank]) == nil)
+        Checks.check(WindowImageRef.match(title:"",bounds:bounds,unique:true,rows:[blank,refs[1]]) == nil)
+        Checks.check(WindowImageRef.match(title:"Draft",bounds:bounds,unique:true,rows:[blank,refs[1]]) == nil)
+        Checks.check(WindowImageRef.match(title:"",bounds:bounds.offsetBy(dx:2,dy:0),unique:true,rows:[blank]) == nil)
+        Checks.check(WindowImageRef.match(title:spaced,bounds:bounds,unique:true,
+            rows:[WindowImageRef(id:5,title:plain,bounds:bounds)])?.id == 5)
+        Checks.check(!WindowImageRef.sameFrame(.zero,.zero))
         let moved = bounds.offsetBy(dx:18,dy:25)
         Checks.check(PreviewCapture.match(bounds,title:"A",rows:refs) == nil)
         Checks.check(PreviewCapture.match(moved,title:"A",rows:[refs[0]]) == nil)

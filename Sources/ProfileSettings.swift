@@ -85,7 +85,7 @@ extension SettingsView {
                 }
             }
         }
-        if !model.access.images && profile.wrappedValue.style != .list {
+        if profile.wrappedValue.enabled && !model.access.images && profile.wrappedValue.style != .list {
             Button { model.page = .general } label: {
                 Label(tr("Сейчас виден список. Настроить доступ к миниатюрам…",
                     "List is in use. Set up thumbnail access…"),systemImage:"info.circle")

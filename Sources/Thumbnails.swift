@@ -10,8 +10,9 @@ final class Thumbnails {
     private let capture: Capture?
     private var candidates = [Candidate]()
     private weak var model: PickerState?
-    private var revision: UInt64 = 0
+    private(set) var revision: UInt64 = 0
     private var requests = [WindowID:Task<Void,Never>]()
+    private var restoring = [WindowID:Task<Void,Never>]()
     private var wanted = [WindowID]()
     private var visible = Set<WindowID>()
     private var completed = Set<WindowID>()
@@ -54,6 +55,8 @@ final class Thumbnails {
         candidates.removeAll()
         for request in requests.values { request.cancel() }
         requests.removeAll()
+        for task in restoring.values { task.cancel() }
+        restoring.removeAll()
         checking?.cancel()
         checking = nil
         hidden.removeAll()
@@ -86,13 +89,46 @@ final class Thumbnails {
         guard let model, model.cards.contains(where:{ $0.id == id && $0.enabled }) else { return }
         if onScreen {
             visible.insert(id)
-            if !completed.contains(id) && !wanted.contains(id) && requests[id] == nil { wanted.append(id) }
+            if !completed.contains(id),!wanted.contains(id),requests[id] == nil,restoring[id] == nil {
+                if capture == nil,let entry = candidates.first(where:{ $0.id == id }),memory.storedWindow(for:entry) != nil {
+                    restore(entry)
+                } else { wanted.append(id) }
+            }
         } else {
             visible.remove(id)
+            restoring.removeValue(forKey:id)?.cancel()
             wanted.removeAll { $0 == id }
             onUnavailable(id)
         }
         pump()
+    }
+
+    // Validate saved cards separately from the three live capture slots.
+    // A cold ScreenCaptureKit enumeration must not block the fourth tile.
+    private func restore(_ entry:Candidate) {
+        let id = entry.id
+        let stamp = revision
+        restoring[id] = Task { @MainActor [weak self] in
+            guard let self,!Task.isCancelled else { return }
+            let saved = await self.memory.preview(entry,hiddenOnly:false)
+            guard !Task.isCancelled,self.revision == stamp else { return }
+            self.restoring[id] = nil
+            guard self.visible.contains(id),let model = self.model,
+                  let index = model.cards.firstIndex(where:{ $0.id == id && $0.enabled }) else { return }
+            if let saved,self.canPreview(id) {
+                model.cards[index].rememberedAt = saved.date
+                model.cards[index].image = NSImage(cgImage:saved.image,size:.zero)
+                if saved.preferSaved {
+                    self.completed.insert(id)
+                    self.keep(id,in:model)
+                    self.loading(false,for:id)
+                }
+                self.onReady(id)
+                if saved.preferSaved { return }
+            }
+            self.wanted.append(id)
+            self.pump()
+        }
     }
 
     func canPreview(_ id:WindowID) -> Bool {
@@ -101,21 +137,36 @@ final class Thumbnails {
         return CGPreflightScreenCaptureAccess() && Access.allowed(bundle)
     }
 
+    // A card can already contain a full-density frame, including an off-Space
+    // snapshot. Recheck the live AX handle and server ID before reusing it.
+    // Do not request pixels or resolve a menu-only window by title here.
+    @MainActor func existingFrame(for id:WindowID) async -> CGImage? {
+        guard capture == nil, !Task.isCancelled, canPreview(id),
+              let entry = candidates.first(where:{ $0.id == id }),let target = entry.handle,
+              let number = entry.captureID ?? sources.sourceID(for:id) else { return nil }
+        let stamp = revision
+        let state = await PreviewCapture().availability(PreviewWindow(target:target,id:number),original:entry.bounds?.size)
+        guard state != .invalid, stamp == revision, !Task.isCancelled, canPreview(id),
+              let card = model?.cards.first(where:{ $0.id == id && $0.enabled }),
+              !card.loading, card.rememberedAt == nil, card.image != nil
+        else { return nil }
+        return card.liveFrame
+    }
+
     // At most one extra still, only for the already visible card. Do not warm
     // other apps, search all Spaces, or keep the larger image after hover.
     @MainActor func detail(for id:WindowID,pixels:Int,rememberedAt:Date? = nil) async -> CGImage? {
-        guard !Task.isCancelled,canPreview(id),let entry = candidates.first(where:{ $0.id == id }),
-              !entry.isOtherSpace else { return nil }
+        guard !Task.isCancelled,canPreview(id),let entry = candidates.first(where:{ $0.id == id }) else { return nil }
         let stamp = revision
         if let rememberedAt {
             // Revalidate the exact cached window. Never activate it or try
             // to take a second, larger screenshot of a hidden surface.
-            guard capture == nil,let saved = await memory.preview(entry,hiddenOnly:true),
+            guard capture == nil,let saved = await memory.preview(entry,hiddenOnly:false),
                   saved.date == rememberedAt,!Task.isCancelled,stamp == revision,canPreview(id)
             else { return nil }
             return saved.image
         }
-        guard !entry.minimized,!entry.app.isHidden else { return nil }
+        guard !entry.isOtherSpace,!entry.minimized,!entry.app.isHidden else { return nil }
         let result:CGImage?
         guard let source = sources.visibleSource(for:id),source.owningApplication?.processID == id.pid,
               !WindowPerspective.projected(source.frame.size,original:entry.bounds?.size) else { return nil }
@@ -135,17 +186,6 @@ final class Thumbnails {
     @MainActor private func image(for entry:Candidate,pixels:Int) async throws -> ImageResult? {
         guard let bundle = entry.app.bundleIdentifier, !entry.app.isTerminated,
               Access.allowed(bundle),CGPreflightScreenCaptureAccess() else { return nil }
-        if capture == nil, let saved = await memory.preview(entry,hiddenOnly:false) {
-            if saved.preferSaved { return (saved.image,saved.date) }
-            // A launch snapshot can be old. Make it available immediately
-            // with its timestamp, then replace it with a fresh hover image.
-            if !Task.isCancelled,visible.contains(entry.id),let model,
-               let index = model.cards.firstIndex(where:{ $0.id == entry.id }) {
-                model.cards[index].rememberedAt = saved.date
-                model.cards[index].image = NSImage(cgImage:saved.image,size:.zero)
-                onReady(entry.id)
-            }
-        }
         try Task.checkCancellation()
         do {
             if let frame = try await liveImage(for:entry,pixels:pixels,bundle:bundle) {
@@ -224,16 +264,8 @@ final class Thumbnails {
                     self.hidden.remove(id)
                     model.cards[index].rememberedAt = image.date
                     model.cards[index].image = NSImage(cgImage:image.image,size:.zero)
-                    self.recent.append(id)
-                    while self.recent.count > 24, let i = self.recent.firstIndex(where:{ !self.visible.contains($0) }) {
-                        let drop = self.recent.remove(at:i)
-                        self.completed.remove(drop)
-                        if let old = model.cards.firstIndex(where:{ $0.id == drop }) {
-                            model.cards[old].image = nil
-                            model.cards[old].rememberedAt = nil
-                            model.cards[old].loading = true
-                        }
-                    }
+                    if image.date == nil { model.cards[index].liveFrame = image.image }
+                    self.keep(id,in:model)
                 } else if model.cards[index].rememberedAt != nil {
                     model.cards[index].image = nil
                     model.cards[index].rememberedAt = nil
@@ -242,6 +274,19 @@ final class Thumbnails {
                 self.loading(false,for:id)
                 if model.cards[index].image != nil { self.onReady(id) }
                 self.pump()
+            }
+        }
+    }
+
+    private func keep(_ id:WindowID,in model:PickerState) {
+        recent.append(id)
+        while recent.count > 24, let i = recent.firstIndex(where:{ !visible.contains($0) }) {
+            let drop = recent.remove(at:i)
+            completed.remove(drop)
+            if let old = model.cards.firstIndex(where:{ $0.id == drop }) {
+                model.cards[old].image = nil
+                model.cards[old].rememberedAt = nil
+                model.cards[old].loading = true
             }
         }
     }
@@ -273,7 +318,7 @@ final class Thumbnails {
     }
 
     static func snapshot(_ window: SCWindow,_ pixels:Int,_ original:CGSize? = nil) async throws -> CGImage? {
-        guard CGPreflightScreenCaptureAccess(),!Task.isCancelled else { return nil }
+        guard WindowSources.canRead(window) else { throw CancellationError() }
         let surface = window.frame.size
         let projected = window.isOnScreen && WindowPerspective.projected(surface,original:original)
         let filter = SCContentFilter(desktopIndependentWindow:window)
@@ -298,7 +343,8 @@ final class Thumbnails {
         } else {
             image = try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:config)
         }
-        guard !Task.isCancelled,hasContent(image) else { return nil }
+        guard WindowSources.canRead(window) else { throw CancellationError() }
+        guard hasContent(image) else { return nil }
         if projected,let original {
             return WindowPerspective.corrected(image,original:original,pixels:pixels) ?? image
         }

@@ -36,35 +36,53 @@ struct Candidate: Identifiable {
     var handle: WindowTarget? { window.map { WindowTarget(owner:app,element:$0) } }
 
     // All reads and activations run on the serial AX queue.
-    func activate(retry: Bool = false) -> Bool {
+    func activate(ifCurrent current:()->Bool) -> Bool {
         guard selectable, !app.isTerminated else { return false }
         // A closed window must never fall back to a newly created namesake.
         if let handle, !handle.isValid { return false }
         let ax = Access.element(app.processIdentifier)
         if !isOtherSpace, !(fullScreen && menu != nil), let target = handle {
-            if retry { target.element.set(kAXMainAttribute,true) }
-            return target.requestFocus()
+            return target.requestFocus(ifCurrent:current)
         }
         guard let menu, let item = WindowMenu.unique(rawTitle,in:ax),
             item.matches(menu) || (handle?.isValid == true && window?.name == rawTitle) else { return false }
+        guard current() else { return false }
         if app.isHidden { app.unhide() }
-        if !app.isActive { app.activate(options: []) }
+        if !app.isActive && current() { app.activate(options: []) }
+        guard current() else { return false }
         let result = item.perform(kAXPressAction)
         // A space transition can outlast the AX timeout. Verify focus in either
         // case. Never repeat a menu press after a timeout.
         return result == .success || result == .cannotComplete
     }
 
-    var focused: Bool {
-        if let handle { return handle.hasFocus }
-        guard app.isActive, let menu else { return false }
+    // Bind a menu-only choice to a real window as soon as it appears. AppKit
+    // can rebuild the entire menu on arrival. In that case the title alone
+    // cannot authorize raising a different window.
+    func resolveTarget() -> WindowTarget? {
+        if let handle { return handle }
+        guard !app.isTerminated, let menu else { return nil }
         let ax = Access.element(app.processIdentifier)
-        guard let top = ax.focused, top.name == rawTitle, !top.minimized,
-            let item = WindowMenu.unique(rawTitle,in:ax)
-        else { return false }
-        let marked = (item.read(kAXMenuItemMarkCharAttribute,as:String.self) ?? "") == "✓"
-        return item.matches(menu) || (marked && ax.windows.filter { $0.name == rawTitle }.count == 1)
+        let focused = ax.focused
+        let top = focused?.role == kAXSheetRole ? focused?.child(kAXParentAttribute):focused
+        var windows = ax.windows
+        if let top, !windows.contains(where:{ top.matches($0) }) { windows.append(top) }
+        let items = WindowMenu.items(of:ax)
+        let names = items.map(\.name)
+        let titles = WindowMenu.numberedTitles(menu:names,windows:windows.map(\.name))
+        guard let index = WindowMenu.uniqueIndex(rawTitle,in:titles),
+              let menuIndex = WindowMenu.uniqueIndex(rawTitle,in:names) else { return nil }
+        let item = items[menuIndex]
+        let target = WindowTarget(owner:app,element:windows[index])
+        guard target.isValid else { return nil }
+        if !item.matches(menu) {
+            guard target.element.matches(top), app.isActive, !target.element.minimized,
+                  item.read(kAXMenuItemMarkCharAttribute,as:String.self) == "✓" else { return nil }
+        }
+        return target
     }
+
+    var focused: Bool { resolveTarget()?.hasFocus == true }
 }
 
 struct WindowImageRef: Equatable {
@@ -72,15 +90,25 @@ struct WindowImageRef: Equatable {
     let title: String
     let bounds: CGRect
 
-    static func match(title: String, bounds: CGRect?, unique: Bool, rows: [Self]) -> Self? {
-        let same = rows.filter { $0.title == title }
-        if unique && !title.isEmpty && same.count == 1 { return same[0] }
-        guard let bounds else { return nil }
-        let possible = same.filter { r in
-            abs(bounds.minX - r.bounds.minX) <= 1 && abs(bounds.minY - r.bounds.minY) <= 1 &&
-            abs(bounds.width - r.bounds.width) <= 1 && abs(bounds.height - r.bounds.height) <= 1
+    static func sameFrame(_ lhs:CGRect?,_ rhs:CGRect?) -> Bool {
+        guard let lhs,let rhs,lhs.width > 4,lhs.height > 4,rhs.width > 4,rhs.height > 4 else { return false }
+        return abs(lhs.minX-rhs.minX) <= 1 && abs(lhs.minY-rhs.minY) <= 1 &&
+               abs(lhs.width-rhs.width) <= 1 && abs(lhs.height-rhs.height) <= 1
+    }
+
+    // Both AX and ScreenCaptureKit may omit a window's title. Geometry can
+    // disambiguate equal titles, but never override two conflicting names.
+    static func match(title:String,bounds:CGRect?,unique:Bool,rows:[Self]) -> Self? {
+        let key = WindowMenu.titleKey(title)
+        let same = rows.filter { !key.isEmpty && WindowMenu.titleKey($0.title) == key }
+        if unique && same.count == 1 { return same[0] }
+        if !same.isEmpty {
+            let aligned = same.filter { sameFrame(bounds,$0.bounds) }
+            return aligned.count == 1 ? aligned.first:nil
         }
-        return possible.count == 1 ? possible.first : nil
+        let aligned = rows.filter { sameFrame(bounds,$0.bounds) }
+        guard aligned.count == 1,let row = aligned.first,title.isEmpty || row.title.isEmpty else { return nil }
+        return row
     }
 }
 
@@ -113,6 +141,14 @@ final class Catalog {
     // Link it to a real window once AppKit marks it and it actually gets focus.
     func noteActivation(_ choice:Candidate) {
         pressed = choice.window == nil ? (choice,ProcessInfo.processInfo.systemUptime):nil
+    }
+
+    // A focus notification can resolve a cold Window-menu selection before the
+    // next timer tick. Keep that identity even if a neighbour becomes key.
+    func target(for choice:Candidate) -> WindowTarget? {
+        if let target = choice.handle { return target }
+        let recorded = known[choice.id.pid]?.first { $0.id == choice.id && $0.app == choice.app }
+        return recorded?.handle ?? choice.resolveTarget()
     }
 
     func forget(_ pid: pid_t) {
@@ -212,6 +248,8 @@ final class Catalog {
                 visible.append((item,name,rect))
             }
 
+            let numbered = WindowMenu.numberedTitles(menu:names,windows:visible.map { $0.1 })
+            for i in visible.indices { visible[i].1 = numbered[i] }
             let originals = Set(visible.map { WindowMenu.titleKey($0.1) })
             if !menuKeys.isSubset(of:originals) || menu.count > originals.count {
                 for i in visible.indices where !menuKeys.contains(WindowMenu.titleKey(visible[i].1)) {
@@ -244,7 +282,10 @@ final class Catalog {
                         previous.filter({ $0.rawTitle == title }).count == 1
                 }
                 if unique, let recent = pressed?.candidate, recent.app == owner,
-                    recent.rawTitle == title, let element, element.matches(current),owner.isActive,
+                    WindowMenu.titleKey(recent.rawTitle) == WindowMenu.titleKey(title),
+                    WindowMenu.uniqueIndex(title,in:names) != nil,
+                    WindowMenu.uniqueIndex(title,in:visible.map { $0.1 }) != nil,
+                    let element, element.matches(current),owner.isActive,
                     element.read(kAXMainAttribute,as:Bool.self) == true,
                     item?.read(kAXMenuItemMarkCharAttribute,as:String.self) == "✓",
                     !records.contains(where:{ $0.id == recent.id }) {

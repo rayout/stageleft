@@ -12,7 +12,9 @@ struct PreviewWindow {
     }
 
     func matches(_ candidate:Candidate) -> Bool {
-        guard !candidate.isOtherSpace,let handle = candidate.handle,
+        // A Space can hide a retained, live AX handle. A bare menu item
+        // never qualifies, even when its title is unique.
+        guard let handle = candidate.handle,
               candidate.captureID.map({ $0 == id }) ?? true else { return false }
         return matches(handle)
     }

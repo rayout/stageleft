@@ -29,6 +29,21 @@ final class WindowSources {
         return target
     }
 
+    func sourceID(for id:WindowID) -> CGWindowID? {
+        guard let source = targets[id], source.owningApplication?.processID == id.pid else { return nil }
+        return source.windowID
+    }
+
+    // Enumeration is a snapshot. WindowServer can withdraw sharing before
+    // capture finishes, even when ScreenCaptureKit still lists this ID.
+    static func canRead(_ source:SCWindow) -> Bool {
+        guard !Task.isCancelled,CGPreflightScreenCaptureAccess(),
+              let pid = source.owningApplication?.processID,
+              let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow,source.windowID) as? [[String:Any]]
+        else { return false }
+        return PreviewWindow.cachedState(rows,id:source.windowID,pid:pid,minimized:false,original:nil) != .invalid
+    }
+
     @MainActor func window(for id:WindowID,among candidates:[Candidate],includeAll:Bool = true) async throws -> SCWindow? {
         for pass in Pass.allCases {
             guard !Task.isCancelled,CGPreflightScreenCaptureAccess() else { return nil }
@@ -57,7 +72,10 @@ final class WindowSources {
 
     private func resolve(_ candidates:[Candidate],in windows:[SCWindow]) {
         var used = Set(targets.values.map(\.windowID))
+        let reserved = Set(candidates.compactMap(\.captureID))
+        let groups = Dictionary(grouping:candidates,by:\.id.pid)
         for entry in candidates where entry.selectable && !entry.app.isTerminated && targets[entry.id] == nil {
+            guard entry.id.pid == entry.app.processIdentifier,let siblings = groups[entry.id.pid] else { continue }
             let rows = windows.filter { $0.owningApplication?.processID == entry.id.pid }
             if let exact = entry.captureID {
                 if let w = rows.first(where:{ $0.windowID == exact }),used.insert(exact).inserted {
@@ -66,11 +84,23 @@ final class WindowSources {
                 continue
             }
             let refs = rows.map { WindowImageRef(id:$0.windowID,title:$0.title ?? "",bounds:$0.frame) }
-            let named = candidates.filter { $0.id.pid == entry.id.pid && $0.rawTitle == entry.rawTitle }
+            let key = WindowMenu.titleKey(entry.rawTitle)
+            let named = siblings.filter { WindowMenu.titleKey($0.rawTitle) == key }
             // Refuse ambiguous frame matches, even when the OS exposes a single image.
-            guard named.count == 1 || named.filter({ $0.bounds == entry.bounds }).count == 1 else { continue }
+            guard named.count == 1 || named.filter({ WindowImageRef.sameFrame($0.bounds,entry.bounds) }).count == 1 else { continue }
             guard let match = WindowImageRef.match(title:entry.rawTitle,bounds:entry.bounds,unique:named.count == 1,rows:refs),
-                  let window = rows.first(where:{ $0.windowID == match.id }),used.insert(match.id).inserted else { continue }
+                  !reserved.contains(match.id),!used.contains(match.id),
+                  let window = rows.first(where:{ $0.windowID == match.id }) else { continue }
+            if entry.rawTitle.isEmpty || match.title.isEmpty {
+                // A missing name is never enough to bind a hidden window.
+                // Check the reverse mapping too, including nonselected cards.
+                guard entry.window != nil,!entry.minimized,!entry.isOtherSpace,!entry.app.isHidden,
+                      window.isOnScreen,!siblings.contains(where:{ other in
+                          other.id != entry.id && (WindowImageRef.sameFrame(other.bounds,match.bounds) ||
+                              (!match.title.isEmpty && WindowMenu.titleKey(other.rawTitle) == WindowMenu.titleKey(match.title)))
+                      }) else { continue }
+            }
+            used.insert(match.id)
             targets[entry.id] = window
         }
     }
