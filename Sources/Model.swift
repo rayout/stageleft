@@ -60,7 +60,7 @@ struct Shortcut: Codable, Equatable {
     var label = "\u{60}"
     var display: String {
         [(Self.control, "⌃"),(Self.option,"⌥"),(Self.command,"⌘")]
-            .filter { modifiers & $0.0 != 0 }.map { $0.1 }.joined() + "  " + label
+            .filter { modifiers & $0.0 != 0 }.map { $0.1 }.joined() + "  " + (key == 49 ? tr("Пробел","Space"):label)
     }
     var valid: Bool {
         guard modifiers != 0, modifiers & (Self.mask & ~Self.shift) == modifiers,

@@ -121,7 +121,8 @@ final class SettingsModel: ObservableObject {
     @Published var showingAccessHelp = false
     @Published var paused = false
     @Published var login = SMAppService.Status.notRegistered
-    @Published var message = ""
+    @Published private var notice: AppNotice?
+    var message: String { notice?.description ?? "" }
     @Published var recording = false {
         didSet { engine.keyboard.recording = recording }
     }
@@ -139,7 +140,7 @@ final class SettingsModel: ObservableObject {
         self.updates = updates ?? UpdateChecker(defaults:prefs.defaults)
         engine = Switcher(prefs)
         engine.notice = { [weak self] message in
-            self?.message = message
+            self?.notice = message
             self?.onStatus?()
         }
     }
@@ -157,7 +158,7 @@ final class SettingsModel: ObservableObject {
     }
 
     func changed() {
-        message = ""
+        notice = nil
         engine.configure()
         // Moving a slider does not change macOS permissions. Recheck them on
         // activation or on demand, not once per intermediate preference value.
@@ -172,7 +173,7 @@ final class SettingsModel: ObservableObject {
 
     func refresh(retry:Bool = false) {
         if retry {
-            message = ""
+            notice = nil
             engine.configure()
         }
         login = SMAppService.mainApp.status
@@ -205,9 +206,9 @@ final class SettingsModel: ObservableObject {
         do {
             if enabled { try SMAppService.mainApp.register() }
             else { try SMAppService.mainApp.unregister() }
-            message = ""
+            notice = nil
         } catch {
-            message = tr("Не удалось изменить запуск при входе. Проверьте раздел «Объекты входа».",
+            notice = AppNotice("Не удалось изменить запуск при входе. Проверьте раздел «Объекты входа».",
                 "Could not change login settings. Check Login Items in System Settings.")
         }
         refresh()
@@ -285,7 +286,7 @@ final class SettingsModel: ObservableObject {
 
     func recordShortcut() {
         if recording { stopRecording();return }
-        message = ""
+        notice = nil
         recording = true
         recorder = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
             guard let self, self.recording else { return event }
@@ -297,19 +298,19 @@ final class SettingsModel: ObservableObject {
                 event.keyCode == 49 ? tr("Пробел","Space") : (event.charactersIgnoringModifiers ?? "").uppercased()
             let choice = Shortcut(key:event.keyCode,modifiers:flags,label:label)
             guard flags != 0, flags & Shortcut.shift == 0 else {
-                self.message = tr("Нужна клавиша с ⌘, ⌥ или ⌃. ⇧ оставлен для обратного шага.",
+                self.notice = AppNotice("Нужна клавиша с ⌘, ⌥ или ⌃. ⇧ оставлен для обратного шага.",
                     "Use a key with ⌘, ⌥ or ⌃. Shift is reserved for the reverse step.")
                 return nil
             }
             guard choice.valid, !event.modifierFlags.contains(.function),
                 choice.label.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
             else {
-                self.message = tr("Эта комбинация зарезервирована. Прежнее сочетание сохранено.",
+                self.notice = AppNotice("Эта комбинация зарезервирована. Прежнее сочетание сохранено.",
                     "That combination is reserved. Your previous shortcut is unchanged.")
                 return nil
             }
             if ShortcutConflict.unavailable(choice) {
-                self.message = tr("Сочетание занято. Прежнее сохранено.","Shortcut in use. Your previous shortcut is unchanged.")
+                self.notice = AppNotice("Сочетание занято. Прежнее сохранено.","Shortcut in use. Your previous shortcut is unchanged.")
             } else { self.prefs.value.shortcut = choice }
             return nil
         }

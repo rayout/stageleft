@@ -46,7 +46,7 @@ final class Activation {
     private var age: TimeInterval { ProcessInfo.processInfo.systemUptime-started }
     // A counter suffices even in Dock-only mode. No key contents are read.
     private let keys: () -> UInt32
-    var error: ((String) -> Void)?
+    var error: ((AppNotice) -> Void)?
     var finished: (() -> Void)?
 
     init(catalog:Catalog, keys:@escaping ()->UInt32 = {
@@ -169,7 +169,7 @@ final class Activation {
         cancel()
         if success { successfulToken = token }
         if success, let next { open(next,from:current);return }
-        if !success && next == nil { error?(tr("Не удалось переключиться на выбранное окно","Could not switch to this window")) }
+        if !success && next == nil { error?(AppNotice("Не удалось переключиться на выбранное окно","Could not switch to this window")) }
         finished?()
     }
 }

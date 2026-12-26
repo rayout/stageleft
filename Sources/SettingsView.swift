@@ -30,6 +30,8 @@ struct SettingsView: View {
                 }
             } else { welcome }
         }
+        .id(InterfaceLanguage.current)
+        .environment(\.locale,InterfaceLanguage.locale)
         .background(p.base)
         .foregroundStyle(p.text)
         .font(.system(size:13))
@@ -45,11 +47,12 @@ struct SettingsView: View {
             Button(tr("Сбросить","Reset"),role:.destructive) {
                 model.page = .general
                 updates.setAutomatic(false)
+                prefs.language = .system
                 prefs.value = Options()
             }
         } message: {
-            Text(tr("Исключения и сочетание будут сброшены, автоматическая проверка обновлений выключится. Разрешения macOS и запуск при входе сохранятся.",
-                "Exclusions and the shortcut will be reset. Automatic update checks will stop. macOS permissions and login settings will be kept."))
+            Text(tr("Язык снова будет как в macOS. Исключения и сочетание сбросятся, автоматическая проверка обновлений выключится. Разрешения macOS и запуск при входе сохранятся.",
+                "StageLeft will use the macOS language again. Exclusions and the shortcut will be reset. Automatic update checks will stop. macOS permissions and login settings will be kept."))
         }
     }
 
@@ -188,6 +191,16 @@ struct SettingsView: View {
 
     @ViewBuilder var general: some View {
         block {
+            let language = tr("Язык","Language")
+            row(language,symbol:"globe") {
+                Picker(language,selection:$prefs.language) {
+                    ForEach(InterfaceLanguage.allCases,id:\.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .labelsHidden().pickerStyle(.menu).frame(width:184,alignment:.trailing)
+            }
+            rule()
             row(tr("Запускать при входе","Open at login"),
                 tr("Значок StageLeft появится в строке меню.","StageLeft appears in the menu bar."),symbol:"power") {
                 if model.login == .requiresApproval {

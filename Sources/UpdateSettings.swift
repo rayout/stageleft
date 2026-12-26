@@ -5,7 +5,7 @@ extension SettingsView {
         guard let date = updates.lastChecked else {
             return tr("Проверок ещё не было.","No checks yet.")
         }
-        let time = date.formatted(date:.abbreviated,time:.shortened)
+        let time = date.formatted(Date.FormatStyle(date:.abbreviated,time:.shortened,locale:InterfaceLanguage.locale))
         return tr("Последняя проверка ","Last checked ") + time
     }
 

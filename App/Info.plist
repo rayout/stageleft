@@ -9,8 +9,8 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleIconFile</key><string>StageLeft.icns</string>
-    <key>CFBundleShortVersionString</key><string>0.2.4</string>
-    <key>CFBundleVersion</key><string>17</string>
+    <key>CFBundleShortVersionString</key><string>0.2.5</string>
+    <key>CFBundleVersion</key><string>18</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array>
     <key>NSPrincipalClass</key><string>NSApplication</string>

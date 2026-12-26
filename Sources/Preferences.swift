@@ -1,14 +1,73 @@
 import AppKit
 import SwiftUI
+import os
+
+enum InterfaceLanguage: String, CaseIterable {
+    case system, en, ru
+
+    func resolved(preferred:[String] = Locale.preferredLanguages) -> Self {
+        guard self == .system else { return self }
+        for identifier in preferred {
+            let code = Locale.Language(identifier:identifier).languageCode?.identifier
+            if code == "en" { return .en }
+            if code == "ru" { return .ru }
+        }
+        return .en
+    }
+
+    var title: String {
+        switch self {
+        case .system: return tr("Как в macOS","Use macOS language")
+        case .en: return "English"
+        case .ru: return "Русский"
+        }
+    }
+
+    // The AX queue also reads translated window labels. Publish just the
+    // resolved language, without consulting defaults on every lookup.
+    private static let active = OSAllocatedUnfairLock(initialState:Self.system.resolved())
+    static var current: Self { active.withLock { $0 } }
+    static var locale: Locale {
+        let code = current.rawValue
+        let locale = Locale.autoupdatingCurrent
+        return locale.language.languageCode?.identifier == code ? locale : Locale(identifier:code)
+    }
+
+    fileprivate func apply() {
+        let next = resolved()
+        Self.active.withLock { $0 = next }
+    }
+}
 
 func tr(_ ru: String, _ en: String) -> String {
-    (Locale.preferredLanguages.first ?? "en").hasPrefix("ru") ? ru : en
+    InterfaceLanguage.current == .ru ? ru : en
+}
+
+// A warning can remain visible while the user changes languages.
+struct AppNotice: CustomStringConvertible {
+    let ru: String
+    let en: String
+    init(_ ru:String,_ en:String) { self.ru = ru; self.en = en }
+    var description: String { tr(ru,en) }
 }
 
 final class Preferences: ObservableObject {
     static let key = "StageLeft.preferences.1"
+    static let languageKey = "interfaceLanguage"
     let defaults: UserDefaults
     var changed: (() -> Void)?
+    var languageChanged: (() -> Void)?
+    // Keep language independent of the window switcher's options. Switching
+    // languages must not restart event monitors or clear cached previews.
+    @Published var language: InterfaceLanguage {
+        didSet {
+            guard language != oldValue else { return }
+            if language == .system { defaults.removeObject(forKey:Self.languageKey) }
+            else { defaults.set(language.rawValue,forKey:Self.languageKey) }
+            language.apply()
+            languageChanged?()
+        }
+    }
     @Published var value: Options {
         didSet {
             guard oldValue != value else { return }
@@ -19,9 +78,18 @@ final class Preferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        language = InterfaceLanguage(rawValue:defaults.string(forKey:Self.languageKey) ?? "") ?? .system
         var stored = defaults.data(forKey:Self.key).flatMap { try? JSONDecoder().decode(Options.self,from:$0) } ?? Options()
         stored.normalize()
         value = stored
+        language.apply()
+    }
+
+    func refreshSystemLanguage() {
+        guard language == .system, language.resolved() != InterfaceLanguage.current else { return }
+        objectWillChange.send()
+        language.apply()
+        languageChanged?()
     }
 }
 

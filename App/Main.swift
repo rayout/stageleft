@@ -22,14 +22,10 @@ enum StageLeft {
     private var banner: PassivePanel?
     private var dismissBanner: DispatchWorkItem?
     private var windowCommands: Any?
+    private var localeObserver: NSObjectProtocol?
     private weak var visibleMenu: NSMenu?
 
-    func applicationDidFinishLaunching(_ notification:Notification) {
-        status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
-        status.button?.setAccessibilityLabel("StageLeft")
-        let menu = NSMenu(title:"StageLeft")
-        menu.delegate = self
-        status.menu = menu
+    private func installMainMenu() {
         let main = NSMenu()
         let submenu = NSMenu(title:"StageLeft")
         submenu.addItem(withTitle:tr("Закрыть окно","Close Window"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
@@ -39,6 +35,28 @@ enum StageLeft {
         appMenu.submenu = submenu
         main.addItem(appMenu)
         NSApp.mainMenu = main
+    }
+
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        status.button?.setAccessibilityLabel("StageLeft")
+        let menu = NSMenu(title:"StageLeft")
+        menu.delegate = self
+        status.menu = menu
+        installMainMenu()
+        prefs.languageChanged = { [weak self] in
+            guard let self else { return }
+            self.installMainMenu()
+            self.dismissBanner?.cancel()
+            self.banner?.orderOut(nil)
+            self.banner = nil
+            self.updateStatusIcon()
+            self.visibleMenu?.update()
+        }
+        localeObserver = NotificationCenter.default.addObserver(forName:NSLocale.currentLocaleDidChangeNotification,
+            object:nil,queue:.main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.prefs.refreshSystemLanguage() }
+        }
         windowCommands = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
             // Some layouts deliver Cyrillic characters to an accessory app.
             // Handle only our own settings window, never another app's commands.
@@ -215,6 +233,7 @@ enum StageLeft {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification:Notification) {
         if let windowCommands { NSEvent.removeMonitor(windowCommands) }
+        if let localeObserver { NotificationCenter.default.removeObserver(localeObserver) }
         settings.stopRecording()
         settings.engine.stop()
         if let status { NSStatusBar.system.removeStatusItem(status) }

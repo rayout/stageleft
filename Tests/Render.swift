@@ -15,7 +15,7 @@ struct Render {
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
         let prefs = Preferences(defaults:defaults)
-        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.4"))
+        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.5"))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:870,height:736),
             styleMask:[.borderless],backing:.buffered,defer:false)
         window.isOpaque = false
@@ -51,6 +51,19 @@ struct Render {
             options.theme = theme
             prefs.value = options
             let prefix = theme.rawValue+"-"
+            if args.contains("--language") {
+                options.onboarded = true
+                options.keyboard.enabled = true
+                options.applicationShortcut = .option
+                prefs.value = options
+                settings.access = .init(control:true,dock:.allowed,full:true,images:true,keyboard:true)
+                for choice in InterfaceLanguage.allCases {
+                    prefs.language = choice
+                    try save(SettingsView(model:settings,prefs:prefs),790,630,prefix+"language-"+choice.rawValue)
+                }
+                prefs.language = .system
+                continue
+            }
             if args.contains("--access") {
                 options.onboarded = true
                 prefs.value = options
@@ -96,9 +109,9 @@ struct Render {
                 settings.page = page
                 try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+page.rawValue)
             }
-            defaults.set("v0.2.5",forKey:"releaseTag")
+            defaults.set("v0.2.6",forKey:"releaseTag")
             defaults.set(Date(timeIntervalSince1970:1798106400),forKey:"releaseCheckedAt")
-            let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.4"))
+            let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.5"))
             sample.access = settings.access
             sample.page = .updates
             try save(SettingsView(model:sample,prefs:prefs),790,555,prefix+"updates-available")

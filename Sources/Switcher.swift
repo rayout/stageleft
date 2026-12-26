@@ -10,7 +10,7 @@ final class Switcher {
     private var escapeMonitor: Any?
     let observer = FocusObserver()
     var paused = false
-    var notice: (String) -> Void = { _ in }
+    var notice: (AppNotice) -> Void = { _ in }
     private var front: NSRunningApplication?
     private var watched = [NSObjectProtocol]()
     private var clickWatch: Any?
@@ -51,7 +51,7 @@ final class Switcher {
             return self.history.accepts(bundle)
         }
         keyboard.send = { [weak self] in self?.receive($0) }
-        keyboard.failed = { [weak self] in self?.notice(tr("Перехват отключён системой","Keyboard filter disabled")) }
+        keyboard.failed = { [weak self] in self?.notice(AppNotice("Перехват отключён системой","Keyboard filter disabled")) }
         picker.model.click = { [weak self] id in self?.choose(id) }
         picker.model.close = { [weak self] id in self?.close(id) }
         picker.model.advance = { [weak self] delta in
@@ -169,9 +169,9 @@ final class Switcher {
         if let localWatch { NSEvent.removeMonitor(localWatch);self.localWatch = nil }
         if isRunning && settings.keyboard.enabled && AXIsProcessTrusted() {
             if !keyboard.start(settings.shortcut,applications:settings.applicationShortcut) {
-                notice(tr("Сочетание недоступно","Shortcut unavailable"))
+                notice(AppNotice("Сочетание недоступно","Shortcut unavailable"))
             } else if settings.switchesApps && !keyboard.switchesApps {
-                notice(tr("⌥Tab занято. Переключение окон работает.","⌥Tab is in use. Window switching is available."))
+                notice(AppNotice("⌥Tab занято. Переключение окон работает.","⌥Tab is in use. Window switching is available."))
             }
         } else { keyboard.stop() }
         picker.thumbnails.sources.reset()
@@ -469,7 +469,7 @@ final class Switcher {
         let request = DispatchWorkItem { [weak self] in
             guard DispatchTime.now() < deadline, target.requestClose(button) else {
                 DispatchQueue.main.async { [weak self] in
-                    self?.notice(tr("Не удалось закрыть это окно","Could not close this window"))
+                    self?.notice(AppNotice("Не удалось закрыть это окно","Could not close this window"))
                 }
                 return
             }
@@ -611,7 +611,7 @@ extension Switcher {
         case .application:
             cancel()
             if !history.activate(choice.app) {
-                notice(tr("Не удалось открыть приложение","Could not switch to the app"))
+                notice(AppNotice("Не удалось открыть приложение","Could not switch to the app"))
             }
         case .window(let id):
             openApplicationWindow(id)
@@ -628,7 +628,7 @@ extension Switcher {
                 guard let self, self.version == token, self.released else { return }
                 let timedOut = self.keyboard.awaitingWindow
                 self.cancel()
-                if timedOut { self.notice(tr("Приложение не ответило вовремя","The app did not respond in time")) }
+                if timedOut { self.notice(AppNotice("Приложение не ответило вовремя","The app did not respond in time")) }
             }
         case .unavailable: cancel()
         }

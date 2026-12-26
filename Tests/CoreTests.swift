@@ -778,6 +778,66 @@ struct CoreTests {
         Checks.check(cancelling.status != .checking && checker().available == nil && requests == 5)
     }
 
+    static func checkLanguage() {
+        let system = InterfaceLanguage.system
+        Checks.check(system.resolved(preferred:[]) == .en)
+        Checks.check(system.resolved(preferred:["de-DE","fr-FR"]) == .en)
+        Checks.check(system.resolved(preferred:["ru-RU","en-US"]) == .ru)
+        Checks.check(system.resolved(preferred:["de","ru-Cyrl-KZ","en"]) == .ru)
+        Checks.check(system.resolved(preferred:["en-GB","ru"]) == .en)
+        Checks.check(InterfaceLanguage.en.resolved(preferred:["ru"]) == .en)
+        Checks.check(InterfaceLanguage.ru.resolved(preferred:["en"]) == .ru)
+
+        let suite = "local.stageleft.language.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let appleLanguages = defaults.stringArray(forKey:"AppleLanguages")
+        var old = Options()
+        old.onboarded = true
+        old.keyboard.enabled = true
+        old.applicationShortcut = .option
+        old.rememberPreviews = true
+        old.preloadAtLaunch = true
+        old.excluded["com.example.editor"] = [.dock]
+        old.shortcut = Shortcut(key:49,modifiers:Shortcut.control,label:"Пробел")
+        let data = try! JSONEncoder().encode(old)
+        defaults.set(data,forKey:Preferences.key)
+        let prefs = Preferences(defaults:defaults)
+        Checks.check(prefs.language == .system && prefs.value == old)
+        Checks.check(InterfaceLanguage.current == system.resolved())
+        var reconfigurations = 0, changes = 0
+        prefs.changed = { reconfigurations += 1 }
+        prefs.languageChanged = { changes += 1 }
+        let warning = AppNotice("Нет доступа","Access needed")
+        let card = Card(id:WindowID(pid:1,token:1),title:"Test",status:"",current:false)
+        prefs.language = .en
+        Checks.check(InterfaceLanguage.locale.language.languageCode?.identifier == "en")
+        Checks.check(SectionID.general.title == "General" && InterfaceLanguage.system.title == "Use macOS language")
+        Checks.check(warning.description == "Access needed" && card.previewNote == "Preview unavailable")
+        Checks.check(old.shortcut.display.hasSuffix("Space"))
+        Checks.check(Preferences(defaults:defaults).language == .en)
+        prefs.language = .ru
+        prefs.language = .ru
+        prefs.refreshSystemLanguage()
+        Checks.check(InterfaceLanguage.locale.language.languageCode?.identifier == "ru")
+        Checks.check(changes == 2 && reconfigurations == 0)
+        Checks.check(SectionID.general.title == "Основные" && InterfaceLanguage.system.title == "Как в macOS")
+        Checks.check(warning.description == "Нет доступа" && card.previewNote == "Снимок недоступен")
+        Checks.check(old.shortcut.display.hasSuffix("Пробел"))
+        Checks.check(InterfaceLanguage.en.title == "English" && InterfaceLanguage.ru.title == "Русский")
+        Checks.check(Preferences(defaults:defaults).language == .ru)
+        prefs.language = .system
+        Checks.check(changes == 3 && reconfigurations == 0)
+        Checks.check(defaults.object(forKey:Preferences.languageKey) == nil)
+        Checks.check(InterfaceLanguage.current == system.resolved())
+        Checks.check(Preferences(defaults:defaults).language == .system)
+        defaults.set("unknown",forKey:Preferences.languageKey)
+        let fallback = Preferences(defaults:defaults)
+        Checks.check(fallback.language == .system && fallback.value == old)
+        Checks.check(defaults.data(forKey:Preferences.key) == data)
+        Checks.check(defaults.stringArray(forKey:"AppleLanguages") == appleLanguages)
+    }
+
     static func checkAccessRecovery() {
         var options = Options()
         var state = AccessState()
@@ -803,8 +863,14 @@ struct CoreTests {
     }
 
     @MainActor static func main() async {
+        if CommandLine.arguments.contains("--language") {
+            checkLanguage()
+            print("Language checks:",Checks.count,InterfaceLanguage.current.rawValue)
+            return
+        }
         checkAccessRecovery()
         if CommandLine.arguments.contains("--access-recovery") { print("Recovery checks:",Checks.count);return }
+        checkLanguage()
         checkQueuedInput()
         checkHistory()
         checkApplicationFlow()
