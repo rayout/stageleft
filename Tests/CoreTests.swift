@@ -716,7 +716,7 @@ struct CoreTests {
         var requests = 0
         var response:Release? = newer
         func checker(_ installed:String = "0.2.2") -> UpdateChecker {
-            UpdateChecker(defaults:defaults,installed:installed) {
+            UpdateChecker(defaults:defaults,installed:installed,fetchNotes:{ _ in throw URLError(.fileDoesNotExist) }) {
                 requests += 1
                 guard let response else { throw URLError(.notConnectedToInternet) }
                 return response
@@ -776,6 +776,96 @@ struct CoreTests {
         cancelling.setAutomatic(false)
         await Task.yield()
         Checks.check(cancelling.status != .checking && checker().available == nil && requests == 5)
+        await checkReleaseNotes()
+    }
+
+    @MainActor static func checkReleaseNotes() async {
+        let suite = "local.stageleft.notes." + UUID().uuidString
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:defaults)
+        defer { prefs.language = .system }
+        let contents = try! Data(contentsOf:URL(fileURLWithPath:"App/WhatsNew.json"))
+        let metadata = NSDictionary(contentsOfFile:"App/Info.plist")!
+        let version = metadata["CFBundleShortVersionString"] as! String
+        let release = Release("v"+version)!
+        guard let valid = ReleaseNotes.decode(contents,for:release) else {
+            fatalError("Provide short matching English and Russian notes in App/WhatsNew.json for "+version)
+        }
+        Checks.check(release.notesURL.absoluteString == "https://raw.githubusercontent.com/rayout/stageleft/v\(version)/App/WhatsNew.json")
+        Checks.check(ReleaseNotes.decode(contents,for:Release("900.0")!) == nil)
+        Checks.check(ReleaseNotes.decode(Data(repeating:32,count:ReleaseNotes.maxBytes+1),for:release) == nil)
+        Checks.check(ReleaseNotes.decode(Data("<html>".utf8),for:release) == nil)
+        for invalid in [[],[""],["a","a"],["a","b","c","d"],["line\nwrap"],[" padded"],
+                        ["a\u{202E}b"],[String(repeating:"А",count:136)]] {
+            let copy = ReleaseNotes.Copy(summary:"Version",items:invalid)
+            let data = try! JSONEncoder().encode(ReleaseNotes(version:version,ru:copy,en:copy))
+            Checks.check(ReleaseNotes.decode(data,for:release) == nil)
+        }
+        let other = ReleaseNotes.Copy(summary:"Version",items:valid.en.items.count == 1 ? ["one","two"]:["one"])
+        let mismatch = ReleaseNotes(version:version,ru:valid.ru,en:other)
+        Checks.check(ReleaseNotes.decode(try! JSONEncoder().encode(mismatch),for:release) == nil)
+
+        var target:Release? = release
+        var calls = 0
+        func make(_ installed:String = "0.0.1") -> UpdateChecker {
+            UpdateChecker(defaults:defaults,installed:installed,fetchNotes:{ requested in
+                calls += 1
+                if requested == release { return contents }
+                throw URLError(.notConnectedToInternet)
+            },fetch:{
+                guard let target else { throw URLError(.timedOut) }
+                return target
+            })
+        }
+        func check(_ updater:UpdateChecker) async {
+            updater.checkNow()
+            updater.checkNow()
+            for _ in 0..<100 where updater.status == .checking { try? await Task.sleep(for:.milliseconds(5)) }
+            Checks.check(updater.status != .checking)
+        }
+        let updater = make()
+        Checks.check(calls == 0 && updater.notes == nil)
+        await check(updater)
+        Checks.check(updater.unread && updater.available == release && updater.notes == valid && calls == 1)
+        prefs.language = .ru
+        Checks.check(updater.notes?.localized == valid.ru)
+        prefs.language = .en
+        Checks.check(updater.notes?.localized == valid.en)
+        prefs.language = .system
+        Checks.check(updater.notes?.localized == (InterfaceLanguage.system.resolved() == .ru ? valid.ru:valid.en))
+        updater.markSeen()
+        let restored = make()
+        Checks.check(!restored.unread && restored.notes == valid && calls == 1)
+        await check(restored)
+        Checks.check(calls == 1 && restored.notes == valid)
+        target = nil
+        await check(restored)
+        Checks.check(restored.status == .failed && restored.available == release && restored.notes == valid)
+        Checks.check(make(version).notes == nil)
+        target = Release("v900.0")
+        await check(restored)
+        Checks.check(restored.status == .available && restored.available == target && restored.notes == nil && calls == 2)
+        Checks.check(make().notes == nil && defaults.data(forKey:UpdateChecker.notesKey) == nil)
+        target = release
+        let current = make(version)
+        await check(current)
+        Checks.check(current.status == .current && calls == 2 && current.notes == nil)
+
+        // A cancelled optional request must not overwrite a newer check.
+        defaults.removeObject(forKey:"releaseAttempt")
+        var started = false
+        let pending = UpdateChecker(defaults:defaults,installed:"0.0.1",fetchNotes:{ _ in
+            started = true
+            try? await Task.sleep(for:.seconds(1))
+            return contents
+        },fetch:{ release })
+        pending.setAutomatic(true)
+        for _ in 0..<100 where !started { try? await Task.sleep(for:.milliseconds(2)) }
+        Checks.check(started && pending.status == .checking)
+        pending.setAutomatic(false)
+        await Task.yield()
+        Checks.check(pending.notes == nil && defaults.data(forKey:UpdateChecker.notesKey) == nil)
     }
 
     static func checkLanguage() {
@@ -863,6 +953,11 @@ struct CoreTests {
     }
 
     @MainActor static func main() async {
+        if CommandLine.arguments.contains("--updates") {
+            await checkUpdates()
+            print("Release checks:",Checks.count)
+            return
+        }
         if CommandLine.arguments.contains("--language") {
             checkLanguage()
             print("Language checks:",Checks.count,InterfaceLanguage.current.rawValue)
@@ -1196,7 +1291,7 @@ struct CoreTests {
                             Checks.check(layout.columns > 0 && layout.capacity > 0)
                             Checks.check(layout.tile.height <= layout.size.height && layout.size.height <= space.height)
                             Checks.check(layout.tile.width <= layout.size.width && layout.size.width <= space.width)
-                            if space.width > 1400 { Checks.check(layout.style == mode) }
+                            if space.width > 1400 { Checks.check(layout.style == profile.resolved(for:count).style) }
                             for selected in 0..<count {
                                 let range = layout.visibleRange(selected:selected,count:count)
                                 Checks.check(range.contains(selected) && range.lowerBound >= 0 && range.upperBound <= count)

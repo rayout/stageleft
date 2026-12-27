@@ -1,0 +1,19 @@
+{
+  "version": "0.3.2",
+  "ru": {
+    "summary": "Группы приложений и новый вид панели",
+    "items": [
+      "Чтобы собрать группу, зажмите ⌥ и перетащите один значок на другой.",
+      "Выберите фон, индикаторы окон и эффект наведения на живом примере.",
+      "Настройте щелчок отдельно для каждой программы."
+    ]
+  },
+  "en": {
+    "summary": "App groups and a fresh look for the Dock",
+    "items": [
+      "Hold ⌥ and drag one icon onto another to group apps.",
+      "Try Dock backgrounds, window indicators and hover effects in a live preview.",
+      "Choose what a click does for each app."
+    ]
+  }
+}

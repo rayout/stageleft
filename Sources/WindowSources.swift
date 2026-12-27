@@ -68,8 +68,8 @@ final class WindowSources {
 
     // Enumeration is a snapshot. WindowServer can withdraw sharing before
     // capture finishes, even when ScreenCaptureKit still lists this ID.
-    static func canRead(_ source:SCWindow) -> Bool {
-        guard !Task.isCancelled,CGPreflightScreenCaptureAccess(),
+    static func stillShared(_ source:SCWindow) -> Bool {
+        guard !Task.isCancelled,
               let pid = source.owningApplication?.processID,
               let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow,source.windowID) as? [[String:Any]]
         else { return false }
@@ -158,7 +158,7 @@ final class WindowSources {
                   WindowImageRef.sameFrame(item.bounds,binding.source.frame) else { continue }
             current[binding.window.id] = (item.id,binding)
         }
-        guard !current.isEmpty,!Task.isCancelled,CGPreflightScreenCaptureAccess(),
+        guard !current.isEmpty,!Task.isCancelled,
               let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
                     kCGNullWindowID) as? [[String:Any]] else { return [:] }
         var result = [WindowID:SCWindow]()

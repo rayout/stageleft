@@ -61,8 +61,9 @@ struct NativeTest {
             if let text = String(data:data,encoding:.utf8) { print(text,terminator:""); fflush(stdout) }
         }
         Task { @MainActor in
-            await test()
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == child.processIdentifier {
+            await test(original:original)
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.processIdentifier == child.processIdentifier || front == NSRunningApplication.current {
                 original.activate(options:[])
             }
             if child.isRunning { send("quit") }
@@ -146,6 +147,9 @@ struct NativeTest {
                         if let frame = sample["Birch"]?.frame { target?.setFrame(frame,display:true) }
                         target?.makeKeyAndOrderFront(nil)
                     case "equal": target?.title = letters[0]
+                    case "repaint":
+                        target?.backgroundColor = NSColor(srgbRed:0.95,green:0.08,blue:0.1,alpha:1)
+                        target?.display()
                     case "mail":
                         for (index,title) in ["Inbox","Message","","Message"].enumerated() {
                             guard let w = sample[letters[index]] else { continue }
@@ -423,6 +427,37 @@ struct NativeTest {
         await wait(0.45)
         check(picker.shown && picker.model.cards.count == 4 && picker.model.selected == b.id,"hold and preview")
         if titles { check(picker.model.style == .list && picker.thumbnails.captureCount == 0,"keyboard titles only") }
+        if CommandLine.arguments.contains("--keyboard-peek") {
+            if titles {
+                await wait(0.5)
+                check(!picker.peek.shown && picker.thumbnails.captureCount == 0,"no keyboard peek in a list")
+            } else {
+                for _ in 0..<150 where !picker.peek.shown { await wait(0.02) }
+                check(picker.peek.target == b.id && picker.model.hover == nil && a.focused,
+                      "keyboard alone reveals selected window without focus")
+                press(123)
+                await wait(0.13)
+                check(picker.model.selected != b.id && !picker.peek.shown,"arrow hides previous detail")
+                press(124)
+                await wait(0.22)
+                check(!picker.peek.shown && picker.model.selected == b.id,"dwell restarts on selection change")
+                for _ in 0..<125 where !picker.peek.shown { await wait(0.02) }
+                check(picker.peek.target == b.id && a.focused,"no stale keyboard preview")
+                picker.model.point(at:a.id,inside:true)
+                for _ in 0..<125 where !picker.peek.shown { await wait(0.02) }
+                check(picker.peek.target == a.id && picker.model.selected == b.id && a.focused,
+                      "pointer takes over without changing keyboard choice")
+            }
+            press(53);release()
+            await wait(0.1)
+            check(!picker.shown && !picker.peek.shown && a.focused,"Escape closes keyboard preview")
+            prefs.value.keyboard.peek = false
+            press(50)
+            await wait(1)
+            check(picker.shown && !picker.peek.shown && a.focused,"disabled keyboard peek")
+            press(53);release()
+            return
+        }
         let peek = CommandLine.arguments.contains("--peek")
         if peek {
             // A refresh replaces an existing thumbnail. Start the dwell
@@ -637,6 +672,8 @@ struct NativeTest {
         let prefs = Preferences(defaults:defaults)
         prefs.value.onboarded = true
         prefs.value.rememberPreviews = true
+        let refresh = CommandLine.arguments.contains("--refresh")
+        if refresh { prefs.value.refreshOnLeave = true }
         let engine = Switcher(prefs)
         let thumbnails = engine.picker.thumbnails
         let memory = thumbnails.memory
@@ -675,6 +712,58 @@ struct NativeTest {
         memory.focus(owner)
         await wait(0.55)
         check(await memory.preview(a,hiddenOnly:false)?.date == first,"deduplicate focus")
+        if refresh {
+            guard let window = memory.storedWindow(for:a),let first else {
+                check(false,"missing initial frame");return
+            }
+            // Change the old window while it still has focus. A new date
+            // alone would not prove the latest window content was captured.
+            func repainted(_ image:CGImage) -> Bool {
+                guard let context = CGContext(data:nil,width:8,height:8,bitsPerComponent:8,bytesPerRow:32,
+                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return false }
+                context.draw(image,in:CGRect(x:0,y:0,width:8,height:8))
+                guard let bytes = context.data?.assumingMemoryBound(to:UInt8.self) else { return false }
+                let i = (8*4+6)*4
+                return bytes[i] > 170 && bytes[i+1] < 90 && bytes[i+2] < 90
+            }
+            var updates = 0
+            let forward = memory.updated
+            memory.updated = { target,image,date in
+                if target.id == window.id { updates += 1 }
+                forward?(target,image,date)
+            }
+            send("repaint Amber")
+            await wait(0.3)
+            check(saved.map { !repainted($0.image) } == true && updates == 0,"no continuous capture")
+            send("front Birch")
+            for _ in 0..<80 where !b.focused { await wait(0.015) }
+            guard b.focused else { check(false,"second window not focused");return }
+            memory.focus(owner)
+            memory.focus(owner)
+            await awaitSnapshots(memory,2)
+            for _ in 0..<100 where updates == 0 { await wait(0.025) }
+            memory.focus(owner)
+            await wait(0.4)
+            guard let after = await memory.preview(a,hiddenOnly:false) else {
+                check(false,"lost original snapshot");return
+            }
+            if updates == 0,await PreviewCapture().availability(window) == .hidden {
+                check(after.date == first,"hidden old window retains last good frame")
+            } else {
+                check(updates == 1 && after.date > first && repainted(after.image),"exactly one fresh exit frame")
+            }
+            check(memory.count == 2 && b.focused,"refresh preserves focus")
+            send("front Amber")
+            for _ in 0..<80 where !a.focused { await wait(0.015) }
+            memory.focus(owner)
+            await wait(0.01)
+            prefs.value.setPrivacy(.titlesOnly,for:identifier)
+            configure()
+            await wait(0.5)
+            check(memory.count == 0,"privacy change cancels pending captures")
+            return
+        }
         if CommandLine.arguments.contains("--peek-spaces") {
             send("front Birch")
             await wait(0.38)
@@ -877,7 +966,262 @@ struct NativeTest {
         } else { print("Mail fixture system did not report a private window") }
     }
 
-    @MainActor static func test() async {
+    // Click through the real NSControl accessibility action. No pointer
+    // movement, system hotkeys, Dock preferences or other apps as targets.
+    @MainActor static func testAppDock(_ owner:NSRunningApplication) async {
+        let suite = "local.stageleft.appdock.\(getpid())"
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:defaults)
+        prefs.value.onboarded = true
+        prefs.value.dock.style = .list
+        prefs.value.motion = false
+        prefs.appDock.enabled = true
+        prefs.appDock.visibility = .always
+        prefs.appDock.allDisplays = true
+        prefs.appDock.showFolders = false
+        let engine = Switcher(prefs)
+        let dock = engine.appDock
+        dock.applications = { [owner] }
+        engine.dock.switcher = engine
+        engine.picker.panel.ignoresMouseEvents = true
+        engine.picker.panel.alphaValue = 0
+        engine.notice = { print("Unexpected Dock notice",$0);failed = true }
+        dock.configure(engine)
+        defer { engine.cancel();engine.activation.cancel();engine.dock.stop();dock.stop() }
+        for host in dock.hosts { host.window.ignoresMouseEvents = true;host.window.alphaValue = 0 }
+        let ax = Access.element(owner.processIdentifier)
+        func check(_ label:String,_ ready:()->Bool) async -> Bool {
+            for _ in 0..<90 {
+                if ready() { print("Dock",label,"PASS");return true }
+                await wait(0.025)
+            }
+            print("Dock",label,"FAIL",dock.icons[identifier]?.count as Any,owner.isActive)
+            failed = true
+            return false
+        }
+        guard await check("watch four windows",{ dock.icons[identifier]?.count == 4 && owner.isActive }),
+              dock.hosts.count == NSScreen.screens.count,let host = dock.hosts.first else {
+            failed = true;return
+        }
+        for surface in dock.hosts {
+            guard let box = surface.layout.rect(for:.app(identifier)),
+                  let (app,anchor) = dock.hit(CGPoint(x:box.midX,y:box.midY)),app == owner,anchor.appDock,
+                  anchor.display == surface.screen,anchor.icon == box,anchor.edge == .bottom
+            else { print("Bad direct hit");failed = true;return }
+        }
+        print("Dock hit, screen count",dock.hosts.count)
+        var enumerations = 0
+        dock.applications = { enumerations += 1;return [owner] }
+        let originalSize = prefs.appDock.size
+        for size in stride(from:32,through:72,by:2) {
+            let previous = prefs.appDock
+            prefs.appDock.size = size
+            dock.settingsChanged(from:previous)
+            guard host.layout.iconSize == CGFloat(size) else { print("Stale Dock size");failed = true;return }
+        }
+        let previous = prefs.appDock
+        prefs.appDock.size = originalSize
+        dock.settingsChanged(from:previous)
+        guard enumerations == 0 else { print("Unexpected app scans",enumerations);failed = true;return }
+        print("Dock 22 size updates, no app scans PASS")
+        func click(_ tile:AppDockTile,flags:NSEvent.ModifierFlags = []) {
+            let point = CGPoint(x:tile.frame.midX,y:tile.frame.midY)
+            func event(_ type:NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with:type,location:point,modifierFlags:flags,timestamp:0,
+                    windowNumber:host.window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            }
+            tile.mouseDown(with:event(.leftMouseDown))
+            tile.mouseUp(with:event(.leftMouseUp))
+        }
+        var requested = [URL]()
+        for mode in AppDockLauncher.allCases {
+            prefs.appDock.launcher = mode
+            dock.configure(engine)
+            let targets = AppDockLaunchers.installed().targets(mode)
+            guard let grid = host.strip.tiles[.launcher] else { failed = true;return }
+            let originalMenu = host.strip.menuFor
+            var menus = 0
+            host.strip.menuFor = { item,_ in if item == .launcher { menus += 1 } }
+            dock.openGridItem = { requested.append($0);return true }
+            requested.removeAll()
+            click(grid)
+            guard requested == Array(targets.prefix(1)),menus == 0 else { failed = true;return }
+            click(grid,flags:.control)
+            guard menus == 1,requested.count == 1 else { failed = true;return }
+            requested.removeAll()
+            dock.openGridItem = { requested.append($0);return $0 == AppDockLaunchers.folder }
+            guard grid.accessibilityPerformPress(),requested == targets,menus == 1 else { failed = true;return }
+            host.strip.menuFor = originalMenu
+        }
+        print("Dock left click, context menu, accessibility press and fallback PASS")
+        prefs.appDock.launcher = .automatic
+        dock.configure(engine)
+        func press() -> Bool {
+            guard let tile = host.strip.tiles[.app(identifier)],tile.accessibilityPerformPress() else {
+                print("No pressable tile"); failed = true;return false
+            }
+            return true
+        }
+        guard let first = ax.focused?.name,letters.contains(first) else { failed = true;return }
+        var seen = [first]
+        for _ in 0..<4 {
+            let previous = ax.focused?.name
+            guard owner.isActive,press(),
+                  await check("next window",{ !engine.activation.busy && ax.focused?.name != previous }),
+                  let new = ax.focused?.name else { failed = true;return }
+            seen.append(new)
+        }
+        print("Dock window cycle",seen)
+        guard Set(seen) == Set(letters),seen.last == first else { failed = true;return }
+        guard let tile = host.strip.tiles[.app(identifier)] else { failed = true;return }
+        click(tile,flags:.option)
+        guard await check("Option-click chooser",{ engine.picker.shown && engine.picker.model.cards.count == 4 }),
+              ax.focused?.name == first else { failed = true;return }
+        engine.cancel()
+        func wheel(_ delta:Int32) {
+            let event = CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,wheel1:delta,wheel2:0,wheel3:0)!
+            event.flags = []
+            event.timestamp = 0
+            host.strip.tiles[.app(identifier)]?.scrollWheel(with:NSEvent(cgEvent:event)!)
+        }
+        wheel(1)
+        await wait(0.25)
+        guard ax.focused?.name == first else { print("Unexpected wheel action");failed = true;return }
+        prefs.appDock.scrollToCycle = true
+        dock.configure(engine)
+        wheel(1)
+        guard await check("wheel backward",{ !engine.activation.busy && ax.focused?.name == seen[3] }) else { return }
+        await wait(0.24)
+        wheel(-1)
+        guard await check("wheel forward",{ !engine.activation.busy && ax.focused?.name == first }) else { return }
+        for mode in [AppDockOptions.Click.focusOrPreviews,.minimizeOrPreviews] {
+            prefs.appDock.click = mode
+            prefs.value.dock.enabled = mode == .focusOrPreviews
+            prefs.value.dock.style = prefs.value.dock.enabled ? .list:.grid
+            guard press(),await check("click chooser",{ engine.picker.shown && engine.picker.model.cards.count == 4 }),
+                  engine.picker.model.style == .list,ax.focused?.name == first,engine.usingAppDock(on:host.screen)
+            else { failed = true;return }
+            engine.cancel()
+        }
+        for title in letters where title != first { send("close "+title) }
+        guard await check("close siblings",{ dock.icons[identifier]?.count == 1 }) else { return }
+        prefs.appDock.click = .focusOrPreviews
+        guard press() else { return }
+        await wait(0.32)
+        guard ax.focused?.name == first,!engine.picker.shown else { failed = true;return }
+        prefs.appDock.click = .minimizeOrPreviews
+        wheel(1)
+        await wait(0.22)
+        guard ax.focused?.name == first,owner.isActive else { print("Wheel minimized single window");failed = true;return }
+        guard press(),await check("minimize one",{ ax.focused?.name != first || !owner.isActive || ax.focused?.minimized == true }) else { return }
+        await wait(0.48)
+        guard dock.icons[identifier]?.count == 1,press(),
+              await check("restore one",{ owner.isActive && ax.focused?.name == first && !engine.activation.busy }) else {
+            failed = true;return
+        }
+        send("close "+first)
+        guard await check("last window removes unpinned app",{ child.isRunning && dock.icons[identifier] == nil }) else { return }
+        prefs.appDock.windowsOnly = false
+        dock.configure(engine)
+        guard await check("show running apps without windows",{ dock.icons[identifier]?.count == 0 }),
+              let tile = host.strip.tiles[.app(identifier)] else { failed = true;return }
+        let point = CGPoint(x:tile.frame.midX,y:tile.frame.midY)
+        func mouse(_ type:NSEvent.EventType,_ x:CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with:type,location:CGPoint(x:x,y:point.y),modifierFlags:[],timestamp:0,
+                               windowNumber:host.window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+        }
+        tile.mouseDown(with:mouse(.leftMouseDown,point.x))
+        tile.mouseDragged(with:mouse(.leftMouseDragged,point.x-14))
+        guard host.strip.insertion != nil else { failed = true;return }
+        tile.mouseUp(with:mouse(.leftMouseUp,point.x-14))
+        guard prefs.appDock.pinned == [identifier],!host.strip.pressed,host.strip.insertion == nil else {
+            print("Drag to pin failed");failed = true;return
+        }
+        print("Dock drag to pin PASS")
+        prefs.appDock.windowsOnly = true
+        dock.configure(engine)
+        guard await check("pinned without windows",{ dock.icons[identifier]?.count == 0 }) else { return }
+        // The last document need not close separately. A close-all command
+        // can destroy the key window and the remaining windows in one event.
+        prefs.appDock.unpin(identifier)
+        dock.configure(engine)
+        for title in letters.reversed() { send("front "+title) }
+        guard await check("reopened documents",{ dock.icons[identifier]?.count == 4 }) else { return }
+        await wait(0.25)
+        send(letters.map { "close "+$0 }.joined(separator:"\n"))
+        guard await check("close all removes live app",{ child.isRunning && dock.icons[identifier] == nil }) else {
+            print("After close-all AX",ax.windows.count,"menu",WindowMenu.items(of:ax).count)
+            return
+        }
+        let finder = "com.apple.finder", browser = "com.apple.Safari", mail = "com.apple.mail"
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier:finder),
+              AppDockTile.droppedApplications([finderURL,finderURL,URL(fileURLWithPath:"/tmp/Document.txt")]) == [finder],
+              dock.pinDropped([finder,browser,mail],on:.launcher) else {
+            print("Pin validation failed");failed = true;return
+        }
+        dock.configure(engine)
+        guard let finderTile = host.strip.tiles[.app(finder)],let browserTile = host.strip.tiles[.app(browser)] else {
+            print("Missing temporary pins");failed = true;return
+        }
+        let firstRect = finderTile.frame
+        let oldHandler = host.strip.activate
+        var actions = [AppDockGesture]()
+        host.strip.activate = { _,action in actions.append(action) }
+        click(finderTile,flags:.command)
+        func button(_ kind:NSEvent.EventType,_ tile:AppDockTile,option:Bool = false) -> NSEvent {
+            NSEvent.mouseEvent(with:kind,location:CGPoint(x:tile.frame.midX,y:tile.frame.midY),
+                modifierFlags:option ? [.option]:[],timestamp:0,windowNumber:host.window.windowNumber,
+                context:nil,eventNumber:1,clickCount:1,pressure:1)!
+        }
+        func middle(_ type:CGEventType) -> NSEvent {
+            let point = CGPoint(x:firstRect.midX,y:(NSScreen.screens.first?.frame.maxY ?? 0)-firstRect.midY)
+            let raw = CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.center)!
+            raw.flags = []
+            return NSEvent(cgEvent:raw)!
+        }
+        finderTile.otherMouseDown(with:middle(.otherMouseDown))
+        finderTile.otherMouseUp(with:middle(.otherMouseUp))
+        host.strip.activate = oldHandler
+        guard actions == [.finder,.choose],!host.strip.pressed else {
+            print("Gesture mismatch",actions);failed = true;return
+        }
+        finderTile.mouseDown(with:button(.leftMouseDown,finderTile,option:true))
+        finderTile.mouseDragged(with:button(.leftMouseDragged,browserTile,option:true))
+        guard host.strip.mergeTarget == .app(browser),finderTile.frame == firstRect else { failed = true;return }
+        finderTile.mouseUp(with:button(.leftMouseUp,browserTile,option:true))
+        dock.configure(engine)
+        guard let key = prefs.appDock.groups.first?.id,let groupTile = host.strip.tiles[.group(key)],
+              groupTile.icon.members.count == 2,host.strip.tiles[.app(browser)] == nil else {
+            print("Option-drag did not group pins");failed = true;return
+        }
+        click(groupTile)
+        guard await check("open group grid",{ host.groupPanel.isShown && host.groupPanel.current == key }) else { return }
+        host.groupPanel.close()
+        guard !host.groupPanel.isShown,dock.pinDropped([mail],on:.group(key)),
+              prefs.appDock.group(for:mail)?.apps.count == 3 else { failed = true;return }
+        prefs.appDock.dissolve(key)
+        prefs.value.motion = true
+        dock.configure(engine)
+        guard host.strip.tiles[.app(browser)] != nil,
+              let fresh = host.strip.tiles[.app(finder)] else { failed = true;return }
+        let fixed = fresh.frame
+        host.strip.aim(at:.app(finder))
+        await wait(0.24)
+        guard fresh.frame == fixed,(!host.strip.motion || fresh.emphasis == 1) else {
+            print("Hover moved the hit box");failed = true;return
+        }
+        host.strip.aim(at:nil)
+        await wait(0.24)
+        guard fresh.emphasis == 0 && !host.strip.pressed else { failed = true;return }
+        print("Dock middle click, Command-click, groups, app drops and fixed hover hit boxes PASS")
+        prefs.appDock.enabled = false
+        dock.configure(engine)
+        guard dock.hosts.isEmpty,!host.window.isVisible else { failed = true;return }
+        print("Dock off, no remaining panel PASS")
+    }
+
+    @MainActor static func test(original:NSRunningApplication) async {
         await wait(1.6)
         guard let owner = NSRunningApplication(processIdentifier:child.processIdentifier),
             owner.bundleIdentifier == identifier else {
@@ -920,6 +1264,18 @@ struct NativeTest {
             let d = start.windows.first(where:{ $0.title == "Dune" }) else {
             await report("Missing targets")
             failed = true
+            return
+        }
+        if CommandLine.arguments.contains("--app-dock") {
+            if !owner.isActive {
+                let events:[CGEventType] = [.mouseMoved,.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel]
+                guard NSWorkspace.shared.frontmostApplication == original,NSEvent.pressedMouseButtons == 0,
+                      events.allSatisfy({ CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0) > 3 })
+                else { print("Desktop in use, no focus change");failed = true;return }
+                owner.activate(options:[])
+                await wait(0.5)
+            }
+            await testAppDock(owner)
             return
         }
         if closeTest { await testClose(owner,windows:[a,b,c,d]); return }

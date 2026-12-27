@@ -20,6 +20,7 @@ struct Candidate: Identifiable {
     let selected: Bool
     let isOtherSpace: Bool
     let selectable: Bool
+    var actions = WindowActions()
 
     var status: String {
         if !selectable { return tr("Цель не определена","Window unavailable") }

@@ -5,12 +5,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SectionID: String, CaseIterable, Identifiable {
-    case general, dock, keyboard, appearance, exclusions, updates
+    case general, appDock, dock, keyboard, appearance, exclusions, updates
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return tr("Основные","General")
-        case .dock: return "Dock"
+        case .appDock: return tr("Панель","App Dock")
+        case .dock: return tr("Превью Dock","Dock Previews")
         case .keyboard: return tr("Клавиатура","Keyboard")
         case .appearance: return tr("Оформление","Appearance")
         case .exclusions: return tr("Исключения","Exclusions")
@@ -20,7 +21,8 @@ enum SectionID: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: return "slider.horizontal.3"
-        case .dock: return "dock.rectangle"
+        case .appDock: return "dock.rectangle"
+        case .dock: return "rectangle.on.rectangle"
         case .keyboard: return "keyboard"
         case .appearance: return "paintpalette"
         case .exclusions: return "nosign"
@@ -117,6 +119,8 @@ final class SettingsModel: ObservableObject {
     let updates: UpdateChecker
     let engine: Switcher
     @Published var page = SectionID.general
+    @Published var dockSection = AppDockSection.general
+    @Published var requestedGroup:UUID?
     @Published var access = AccessState()
     @Published var showingAccessHelp = false
     @Published var paused = false
@@ -263,7 +267,9 @@ final class SettingsModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func chooseApplication(_ excluded:Bool) {
+    enum ApplicationPurpose { case access, exclude, protect, pin, dockClick(AppDockOptions.Click) }
+
+    func chooseApplication(_ purpose:ApplicationPurpose) {
         guard let window else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.applicationBundle]
@@ -271,17 +277,51 @@ final class SettingsModel: ObservableObject {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.directoryURL = URL(fileURLWithPath:"/Applications")
-        panel.prompt = excluded ? tr("Исключить","Exclude"):tr("Запросить доступ","Request access")
+        switch purpose {
+        case .access: panel.prompt = tr("Запросить доступ","Request access")
+        case .exclude: panel.prompt = tr("Исключить","Exclude")
+        case .protect: panel.prompt = tr("Скрыть содержимое","Hide content")
+        case .pin: panel.prompt = tr("Закрепить","Pin")
+        case .dockClick(let choice):
+            panel.message = tr("Для каких приложений использовать действие «\(choice.title)»?",
+                               "Which apps should use “\(choice.title)”?")
+            panel.prompt = tr("Применить","Apply")
+        }
         panel.beginSheetModal(for:window) { [weak self] result in
             guard let self, result == .OK else { return }
             let ids = panel.urls.compactMap { Bundle(url:$0)?.bundleIdentifier }.filter { $0 != Bundle.main.bundleIdentifier }
             guard !ids.isEmpty else { return }
-            if excluded {
-                var value = self.prefs.value
+            var value = self.prefs.value
+            switch purpose {
+            case .access:
+                self.askControl(ids)
+                return
+            case .exclude:
                 for id in ids where value.excluded[id] == nil { value.excluded[id] = [.dock,.keyboard] }
-                self.prefs.value = value
-            } else { self.askControl(ids) }
+            case .protect:
+                for id in ids where value.privacy(for:id) == .normal { value.setPrivacy(.private,for:id) }
+            case .pin:
+                var bar = self.prefs.appDock
+                for id in ids { bar.pin(id) }
+                self.prefs.appDock = bar
+                return
+            case .dockClick(let choice):
+                self.applyDockClick(choice,to:ids)
+                return
+            }
+            self.prefs.value = value
         }
+    }
+
+    func applyDockClick(_ choice:AppDockOptions.Click,to ids:[String]) {
+        let valid = AppDockOptions.identifiers(ids)
+        let allowed = valid.filter { prefs.value.allowsDockClick($0) }
+        var bar = prefs.appDock
+        for id in allowed { bar.setClick(choice,for:id) }
+        if bar != prefs.appDock { prefs.appDock = bar }
+        notice = allowed.count == valid.count ? nil:AppNotice(
+            "Пропущены приложения, для которых отключены действия панели.",
+            "Skipped apps with Dock actions disabled.")
     }
 
     func recordShortcut() {

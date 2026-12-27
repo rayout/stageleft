@@ -55,7 +55,7 @@ enum WindowMenu {
         return title
     }
 
-    static func items(of app: AXUIElement,cancelled:()->Bool = { false }) -> [AXUIElement] {
+    static func items(of app: AXUIElement,requireTitle:Bool = true,cancelled:()->Bool = { false }) -> [AXUIElement] {
         guard !cancelled(),let bar = app.child(kAXMenuBarAttribute) else { return [] }
         let names = ["Окно", "Window", "Fenster", "Fenêtre", "窗口", "ウインドウ", "Ventana"]
         let menu = bar.children.last(where: { !cancelled() && names.contains($0.name) })
@@ -64,7 +64,7 @@ enum WindowMenu {
         return list.filter {
             !cancelled() && $0.role == kAXMenuItemRole &&
             $0.read(kAXIdentifierAttribute, as: String.self) == "makeKeyAndOrderFront:" &&
-            $0.read(kAXEnabledAttribute, as: Bool.self) != false && !$0.name.isEmpty
+            $0.read(kAXEnabledAttribute, as: Bool.self) != false && (!requireTitle || !$0.name.isEmpty)
         }
     }
 

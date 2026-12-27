@@ -1,6 +1,36 @@
 import CoreGraphics
 import Foundation
 
+// Pressure affects only the small working set, never the number of open
+// windows retained. Don't scan or decode the cold cache on a pressure event.
+struct PreviewBudget {
+    private(set) var recent = [CGWindowID]()
+    private(set) var capacity = 4
+
+    mutating func record(_ id:CGWindowID) -> [CGWindowID] {
+        forget(id)
+        recent.append(id)
+        return trim()
+    }
+
+    mutating func forget(_ id:CGWindowID) {
+        recent.removeAll { $0 == id }
+    }
+
+    mutating func adjust(_ pressure:DispatchSource.MemoryPressureEvent) -> [CGWindowID] {
+        capacity = pressure.contains(.critical) ? 0 : pressure.contains(.warning) ? 1 : 4
+        return trim()
+    }
+
+    private mutating func trim() -> [CGWindowID] {
+        let count = recent.count - capacity
+        guard count > 0 else { return [] }
+        let cold = Array(recent.prefix(count))
+        recent.removeFirst(count)
+        return cold
+    }
+}
+
 // Only the remembered window cache uses this representation. Visible
 // cards keep their decoded image until their picker session ends.
 final class PreviewPixels {
@@ -11,8 +41,12 @@ final class PreviewPixels {
 
     private var storage:Storage
     private var encoding:Task<Void,Never>?
+    let longEdge:Int
 
-    init(_ image:CGImage) { storage = .raw(image) }
+    init(_ image:CGImage) {
+        longEdge = max(image.width,image.height)
+        storage = .raw(image)
+    }
     deinit { encoding?.cancel() }
 
     var byteCount:Int {
@@ -22,8 +56,9 @@ final class PreviewPixels {
         }
     }
 
-    func compact() {
-        guard encoding == nil, case .raw(let image) = storage, byteCount >= 128*1024 else { return }
+    func compact(constrained:Bool = false) {
+        guard encoding == nil, case .raw(let image) = storage,
+              byteCount >= (constrained ? 16 : 128)*1024 else { return }
         encoding = Task(priority:.utility) { @MainActor [weak self] in
             guard !Task.isCancelled,let packed = await Encoder.shared.pack(image),!Task.isCancelled else { return }
             self?.storage = .packed(packed)

@@ -10,6 +10,11 @@ struct SettingsView: View {
     @Environment(\.colorSchemeContrast) var contrast
     @ViewState var reset = false
     @ViewState var sampleSource = Invocation.dock
+    @ViewState var dockTimings = false
+    @ViewState var groupSelection = Set<String>()
+    @ViewState var namingGroup:UUID?
+    @ViewState var groupName = ""
+    @FocusState var groupField:UUID?
     var p: Palette { Palette(dark:prefs.value.theme == .system ? scheme == .dark : prefs.value.theme == .dark,accent:prefs.value.accent) }
     var muted: Color { contrast == .increased ? p.text : p.muted }
     var border: Color { p.text.opacity(contrast == .increased ? 0.4:0.09) }
@@ -46,13 +51,17 @@ struct SettingsView: View {
             Button(tr("Отмена","Cancel"),role:.cancel) {}
             Button(tr("Сбросить","Reset"),role:.destructive) {
                 model.page = .general
+                model.dockSection = .general
+                groupSelection = []
+                namingGroup = nil
                 updates.setAutomatic(false)
                 prefs.language = .system
+                prefs.appDock = AppDockOptions()
                 prefs.value = Options()
             }
         } message: {
-            Text(tr("Язык снова будет как в macOS. Исключения и сочетание сбросятся, автоматическая проверка обновлений выключится. Разрешения macOS и запуск при входе сохранятся.",
-                "StageLeft will use the macOS language again. Exclusions and the shortcut will be reset. Automatic update checks will stop. macOS permissions and login settings will be kept."))
+            Text(tr("Язык снова будет как в macOS. Настройки панели, закрепления, исключения, правила приватности и сочетание сбросятся. Разрешения macOS и запуск при входе сохранятся.",
+                "StageLeft will use the macOS language again. The Dock, pinned apps, exclusions, privacy rules and shortcut will be reset. macOS permissions and login settings will be kept."))
         }
     }
 
@@ -110,12 +119,13 @@ struct SettingsView: View {
     }
 
     var ready: Bool {
-        model.access.availability(for:prefs.value) == .ready
+        let state = model.access.availability(for:prefs.value)
+        return state == .ready || (state == .disabled && prefs.appDock.enabled)
     }
     var statusTitle: String {
         if model.paused { return tr("На паузе","Paused") }
         switch model.access.availability(for:prefs.value) {
-        case .disabled: return tr("Выключено","Off")
+        case .disabled: return prefs.appDock.enabled ? tr("Панель включена","App Dock enabled"):tr("Выключено","Off")
         case .needsAccess: return tr("Нужен доступ","Check permissions")
         case .partial: return tr("Работает частично","Partly available")
         case .ready: return prefs.value.requestsImages && !model.access.images ? tr("Без миниатюр","Titles only"):tr("Работает","Running")
@@ -123,12 +133,39 @@ struct SettingsView: View {
     }
     var statusColor: Color { model.paused ? muted : ready ? p.tint:.orange }
 
-    var page: some View {
+    @ViewBuilder var page: some View {
+        if model.page == .appDock && model.dockSection == .apps {
+            ScrollViewReader { reader in
+                pageContent.onChange(of:model.requestedGroup,initial:true) {
+                    guard let key = model.requestedGroup else { return }
+                    model.requestedGroup = nil
+                    guard let group = prefs.appDock.groups.first(where:{ $0.id == key }) else { return }
+                    namingGroup = key
+                    groupName = group.name
+                    // The field only exists once the new group has been laid out.
+                    DispatchQueue.main.async {
+                        guard namingGroup == key,model.page == .appDock,model.dockSection == .apps else { return }
+                        reader.scrollTo(key,anchor:.center)
+                        groupField = key
+                    }
+                }
+            }
+        } else { pageContent }
+    }
+
+    private var pageContent: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
                 HStack(alignment:.center) {
                     Text(model.page.title).font(.system(size:25,weight:.bold))
                     Spacer()
+                    if model.page == .appDock {
+                        HStack(spacing:9) {
+                            Text(prefs.appDock.enabled ? tr("Включена","Enabled"):tr("Выключена","Disabled"))
+                                .font(.system(size:12,weight:.medium)).foregroundStyle(muted)
+                            toggle($prefs.appDock.enabled,name:tr("Панель StageLeft","StageLeft Dock"))
+                        }
+                    }
                     if model.page == .appearance {
                         Picker("",selection:$sampleSource) {
                             ForEach(Invocation.allCases,id:\.self) { Text($0.title).tag($0) }
@@ -143,6 +180,7 @@ struct SettingsView: View {
                 }
                 switch model.page {
                 case .general: general
+                case .appDock: appDockPage
                 case .dock: profile(.dock,$prefs.value.dock)
                 case .keyboard: profile(.keyboard,$prefs.value.keyboard)
                 case .appearance: appearance
@@ -153,7 +191,7 @@ struct SettingsView: View {
             .padding(.horizontal,28)
             .padding(.top,41)
             .padding(.bottom,26)
-        }.id(model.page)
+        }.id(model.page == .appDock ? "appDock-"+model.dockSection.rawValue:model.page.rawValue)
     }
 
     @ViewBuilder func block<Content:View>(_ title:String = "", @ViewBuilder content:()->Content) -> some View {
@@ -214,25 +252,41 @@ struct SettingsView: View {
         if prefs.value.requestsImages && (PreviewCapture.supported || prefs.value.rememberPreviews == true || prefs.value.preloadAtLaunch == true) {
             block {
                 row(tr("Подготовить при запуске","Preload at launch"),
-                    tr("Один снимок каждого доступного окна при включении и запуске StageLeft. Приложения из исключений пропускаются. Кадры хранятся только в памяти до закрытия окна, паузы, блокировки или отзыва доступа.",
-                       "Take one snapshot of each available window when enabled and when StageLeft starts. Excluded apps are skipped. Snapshots stay in memory until the window closes, you pause, lock your Mac or revoke access."),
+                    tr("При включении этой настройки и запуске StageLeft делает по одному снимку каждого доступного окна.",
+                       "Take one snapshot of each available window when you enable this setting and when StageLeft starts."),
                     symbol:"rectangle.stack") {
                     toggle(Binding(get:{ prefs.value.preloadAtLaunch == true },set:{ prefs.value.preloadAtLaunch = $0 }),
                         name:tr("Подготовить при запуске","Preload at launch"))
                 }
                 rule()
                 row(tr("Запоминать миниатюры","Remember previews"),
-                    tr("Один снимок при переходе в окно любой программы, кроме исключений, даже с закрытой панелью. Только в памяти до закрытия окна, паузы, блокировки или отзыва доступа.",
-                       "Take one snapshot when you switch to a window, even with the picker closed. Excluded apps are skipped. Snapshots stay in memory until you close the window, pause, lock your Mac or revoke access."),
+                    tr("Один снимок при переходе в окно, даже когда панель выбора закрыта.",
+                       "Take one snapshot when you switch to a window, even with the picker closed."),
                     symbol:"clock") {
                     toggle(Binding(get:{ prefs.value.rememberPreviews == true },set:{ prefs.value.rememberPreviews = $0 }),
                         name:tr("Запоминать миниатюры","Remember previews"))
                 }
+                if prefs.value.rememberPreviews == true {
+                    rule()
+                    let refresh = tr("Обновлять при уходе из окна","Refresh when leaving a window")
+                    row(refresh,tr("При смене окна StageLeft попробует сделать ещё один снимок предыдущего окна. Если это невозможно, останется прежняя миниатюра.",
+                                   "When you switch windows, StageLeft tries to take one more snapshot of the previous window. If unavailable, it keeps the earlier preview."),
+                        symbol:"arrow.triangle.2.circlepath") {
+                        toggle(Binding(get:{ prefs.value.refreshOnLeave == true },set:{ prefs.value.refreshOnLeave = $0 }),
+                            name:refresh)
+                    }
+                }
+                rule()
+                Text(tr("StageLeft пропускает исключённые приложения и приложения с правилами приватности. Снимки хранятся только в памяти до закрытия окна, паузы, блокировки Mac или отзыва доступа.",
+                        "StageLeft skips excluded apps and apps with privacy rules. Snapshots stay in memory only, until you close the window, pause StageLeft, lock your Mac or revoke access."))
+                    .font(.system(size:12)).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    .padding(.vertical,12)
             }
         }
         block {
             row(tr("Вернуть начальные настройки","Restore default settings"),
-                tr("Будут сброшены оба способа выбора и исключения.","Resets both ways to switch and all exclusions.")) {
+                tr("Сбросятся панель, закрепления, переключение окон, исключения и правила приватности.",
+                   "Resets the StageLeft Dock, pins, window switching, exclusions and privacy rules.")) {
                 Button(tr("Сбросить…","Reset…")) { reset = true }
             }
         }

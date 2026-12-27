@@ -128,14 +128,15 @@ zoom.addEventListener('click', event => {
   full.alt = shot.alt;
   viewer.showModal();
 });
-const keyboardExample = document.querySelector('#key-shot');
-keyboardExample.addEventListener('click', event => {
-  if (!plainClick(event) || !viewer.showModal) return;
-  event.preventDefault();
-  full.src = keyboardExample.href;
-  full.alt = keyboardExample.dataset.alt;
-  viewer.showModal();
-});
+for (const example of document.querySelectorAll('#key-shot, #dock-shot')) {
+  example.addEventListener('click', event => {
+    if (!plainClick(event) || !viewer.showModal) return;
+    event.preventDefault();
+    full.src = example.href;
+    full.alt = example.dataset.alt || example.querySelector('img')?.alt || '';
+    viewer.showModal();
+  });
+}
 viewer.addEventListener('click', event => {
   if (event.target === viewer) viewer.close();
 });

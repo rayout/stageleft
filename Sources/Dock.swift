@@ -143,6 +143,8 @@ struct DockItem {
 }
 
 final class DockWatcher {
+    private let hitTest:(CGPoint)->DockItem?
+    init(hitTest:@escaping (CGPoint)->DockItem? = DockItem.hit) { self.hitTest = hitTest }
     private let queue = DispatchQueue(label:"local.stageleft.dock",qos:.userInitiated)
     private var monitors = [Any]()
     private var pending: DispatchWorkItem?
@@ -154,6 +156,12 @@ final class DockWatcher {
     private var checking = false
     private var blocked = false
     private var transit = DockTransit()
+    private var file = FileDrag()
+    private var arm: DispatchWorkItem?
+    private var dragBoard: NSPasteboard { NSPasteboard(name:.drag) }
+    private var dockPID:pid_t?
+    private var keysAtPress:UInt32 = 0
+    private var keyCount:UInt32 { CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown) }
     private(set) var icon: Anchor?
     private var owner: NSRunningApplication?
     weak var switcher: Switcher?
@@ -161,15 +169,23 @@ final class DockWatcher {
     func start(_ switcher: Switcher) {
         stop()
         self.switcher = switcher
-        let mask: NSEvent.EventTypeMask = [.mouseMoved,.leftMouseDragged,.otherMouseDragged,.rightMouseDragged,.scrollWheel]
-        if let m = NSEvent.addGlobalMonitorForEvents(matching:mask,handler:{ [weak self] _ in self?.motion() }) {
+        var mask: NSEvent.EventTypeMask = [.mouseMoved,.leftMouseDragged,.otherMouseDragged,.rightMouseDragged,.scrollWheel]
+        if switcher.prefs.value.dock.enabled && switcher.prefs.value.dragFiles != false {
+            mask.formUnion([.leftMouseDown,.leftMouseUp])
+            dockPID = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching:mask,handler:{ [weak self] event in self?.handle(event) }) {
             monitors.append(m)
         }
-        if let m = NSEvent.addLocalMonitorForEvents(matching:mask,handler:{ [weak self] e in self?.motion(); return e }) {
+        if let m = NSEvent.addLocalMonitorForEvents(matching:mask,handler:{ [weak self] e in self?.handle(e); return e }) {
             monitors.append(m)
         }
     }
     func stop() {
+        arm?.cancel()
+        arm = nil
+        file = FileDrag()
+        dockPID = nil
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
         timer?.invalidate()
@@ -177,6 +193,7 @@ final class DockWatcher {
         clear()
     }
     func suppress() {
+        file.resetTarget()
         transit = DockTransit()
         if owner != nil { blocked = true }
         pending?.cancel()
@@ -192,9 +209,61 @@ final class DockWatcher {
         inside = false
         blocked = false
     }
+
+    private func handle(_ event:NSEvent) {
+        switcher?.appDock.track(NSEvent.mouseLocation)
+        switch event.type {
+        case .leftMouseDown:
+            endFile()
+            guard switcher?.isRunning == true, !(event.window is AppDockWindow),
+                  event.window == nil || event.window !== switcher?.picker.panel,
+                  let target = event.cgEvent?.getIntegerValueField(.eventTargetUnixProcessID),
+                  pid_t(truncatingIfNeeded:target) != dockPID else { return }
+            keysAtPress = keyCount
+            file.press(at:NSEvent.mouseLocation,change:dragBoard.changeCount)
+            // Some drag sessions take over mouse delivery. Arm a short-lived
+            // fallback only for a held press, never while the computer is idle.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.file.tracking, NSEvent.pressedMouseButtons == 1 else { return }
+                self.motion()
+            }
+            arm = work
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.16,execute:work)
+        case .leftMouseUp: endFile()
+        default: motion()
+        }
+    }
+
+    func cancelFile() { endFile() }
+
+    // A keyboard or accessibility press can open the same window chooser.
+    // Wait for the next pointer movement before interpreting a departure.
+    func select(_ app:NSRunningApplication,at anchor:Anchor) {
+        timer?.invalidate()
+        timer = nil
+        clear()
+        owner = app
+        inside = true
+        icon = anchor
+    }
+
+    private func endFile() {
+        arm?.cancel()
+        arm = nil
+        let wasDragging = file.active
+        file = FileDrag()
+        if switcher?.picker.model.fileDrag == true { switcher?.cancel() }
+        if wasDragging { clear() }
+    }
+
+    private var buttonsAllowed:Bool {
+        if file.active { return keyCount == keysAtPress && file.valid(pressed:NSEvent.pressedMouseButtons,change:dragBoard.changeCount) }
+        return NSEvent.pressedMouseButtons == 0
+    }
+
     private func motion() {
-        guard let s = switcher, !s.keyboardBusy else { return }
-        if NSEvent.pressedMouseButtons != 0 {
+        guard let s = switcher, !s.keyboardBusy,s.prefs.value.dock.enabled || s.dockBusy else { return }
+        if NSEvent.pressedMouseButtons != 0 && !file.tracking {
             if s.dockBusy && (!s.picker.shown || !s.picker.panel.frame.contains(NSEvent.mouseLocation)) { s.cancel() }
             suppress()
             return
@@ -202,7 +271,7 @@ final class DockWatcher {
         lastMotion = Date()
         if timer == nil {
             tick()
-            guard icon != nil || nearEdge() else { return }
+            guard icon != nil || nearEdge() || file.tracking else { return }
             let next = Timer(timeInterval:0.045,target:self,selector:#selector(tick),userInfo:nil,repeats:true)
             RunLoop.main.add(next,forMode:.common)
             timer = next
@@ -222,29 +291,83 @@ final class DockWatcher {
         return true
     }
     @objc private func tick() {
-        guard let s = switcher, !s.keyboardBusy, !s.activation.busy, NSEvent.pressedMouseButtons == 0,
-            Date().timeIntervalSince(lastMotion) < 1.4 else {
+        guard let s = switcher, !s.keyboardBusy, !s.activation.busy,
+              file.tracking || Date().timeIntervalSince(lastMotion) < 1.4 else {
             timer?.invalidate();timer = nil;return
         }
         let point = NSEvent.mouseLocation
+        if file.tracking {
+            // Esc can end a drag without releasing the button. A counter
+            // detects cancellation even if AppKit owns the tracking loop.
+            guard NSEvent.pressedMouseButtons == 1,keyCount == keysAtPress else { endFile();return }
+            s.appDock.track(point)
+            guard file.active || nearEdge() || s.appDock.contains(point) else { return }
+            let board = dragBoard
+            let before = file.active
+            file.inspect(at:point,change:board.changeCount) {
+                board.types?.contains(.fileURL) == true
+            }
+            if !file.active {
+                if before { endFile();clear() }
+                return
+            }
+            if !before {
+                clear()
+                // Some Dock reordering events have no destination PID.
+                // A gesture that began on an icon belongs to the Dock.
+                if let origin = file.origin,let screen = NSScreen.screens.first(where:{ $0.frame.contains(origin) }),
+                   DockGeometry.edge(at:origin,in:screen.frame) != nil,
+                   DockItem.hit(at:Displays.flip(CGRect(origin:origin,size:.zero)).origin) != nil {
+                    endFile()
+                    return
+                }
+            }
+            if s.picker.shown && s.picker.model.fileDrag {
+                let id = s.picker.dragCard(at:point)
+                let hit = id.map(FileDrag.Hit.card) ?? s.picker.dragStep(at:point).map(FileDrag.Hit.step)
+                if s.picker.model.dragTarget != id { s.picker.model.dragTarget = id }
+                if let action = file.hold(hit,now:ProcessInfo.processInfo.systemUptime), buttonsAllowed {
+                    switch action {
+                    case .card(let target):
+                        // Raise exactly once. macOS continues the original
+                        // drag and only the receiving app can accept the drop.
+                        file = FileDrag()
+                        s.revealDragWindow(target)
+                        clear()
+                        return
+                    case .step(let delta): s.dragPage(delta)
+                    }
+                }
+            }
+        } else if NSEvent.pressedMouseButtons != 0 { timer?.invalidate();timer = nil;return }
         if keepPicker(at:point) { return }
+        if !s.prefs.value.dock.enabled { leave();return }
+        // Our own cells already know their owner and exact screen frame.
+        // They do not require AX access to the macOS Dock.
+        if s.appDock.contains(point) {
+            if let (app,anchor) = s.appDock.hit(point) { enter(app,anchor) }
+            else { leave() }
+            return
+        }
         guard let screen = Displays.pointer, DockGeometry.edge(at:point,in:screen.frame) != nil else {
             leave()
-            timer?.invalidate();timer = nil
+            if !file.tracking { timer?.invalidate();timer = nil }
             return
         }
         guard !checking else { return }
         checking = true
         let stamp = generation
         let axPoint = Displays.flip(CGRect(origin:point,size:.zero)).origin
+        let hitTest = self.hitTest
         queue.async { [weak self] in
-            let hit = DockItem.hit(at:axPoint)
+            let hit = hitTest(axPoint)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.checking = false
-                guard stamp == self.generation, self.switcher?.keyboardBusy == false else { return }
+                guard stamp == self.generation, self.switcher?.keyboardBusy == false, self.buttonsAllowed else { return }
                 // AX replies can arrive after the pointer has crossed the gap.
-                guard !self.keepPicker(at:NSEvent.mouseLocation) else { return }
+                guard !self.keepPicker(at:NSEvent.mouseLocation),
+                      self.switcher?.appDock.contains(NSEvent.mouseLocation) != true else { return }
                 guard let hit else { self.leave();return }
                 let rect = Displays.flip(hit.frame)
                 guard rect.contains(NSEvent.mouseLocation) else { return }
@@ -260,8 +383,9 @@ final class DockWatcher {
         closeWork?.cancel()
         closeWork = nil
         inside = true
+        let unchanged = owner == app && icon?.appDock == next.appDock && icon?.display == next.display
         icon = next
-        if owner == app { return }
+        if unchanged { return }
         if s.dockBusy { s.cancel() }
         transit = DockTransit()
         pending?.cancel()
@@ -269,19 +393,21 @@ final class DockWatcher {
         owner = app
         generation &+= 1
         let stamp = generation
-        let delay = s.prefs.value.dock.delay
+        let dragging = file.active
+        let delay = dragging ? max(150,s.prefs.value.dock.delay):s.prefs.value.dock.delay
         let deadline = DispatchTime.now()+delay/1000
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.inside, !self.blocked, stamp == self.generation, let icon = self.icon,
-                icon.icon.insetBy(dx:-3,dy:-3).contains(NSEvent.mouseLocation), NSEvent.pressedMouseButtons == 0
+                icon.icon.insetBy(dx:-3,dy:-3).contains(NSEvent.mouseLocation),
+                self.file.active == dragging,self.buttonsAllowed
             else { return }
-            self.switcher?.hover(app,at:icon,preparing:true)
+            self.switcher?.hover(app,at:icon,preparing:true,fileDrag:dragging)
             guard self.switcher?.dockBusy == true, stamp == self.generation else { return }
             let reveal = DispatchWorkItem { [weak self] in
                 guard let self, self.generation == stamp, let s = self.switcher, s.dockBusy else { return }
                 guard self.inside, !self.blocked, let latest = self.icon, self.owner == app,
                       latest.icon.insetBy(dx:-3,dy:-3).contains(NSEvent.mouseLocation),
-                      NSEvent.pressedMouseButtons == 0 else { s.cancel(); self.clear(); return }
+                      self.file.active == dragging,self.buttonsAllowed else { s.cancel(); self.clear(); return }
                 s.showHover(app,at:latest)
             }
             self.pending = reveal

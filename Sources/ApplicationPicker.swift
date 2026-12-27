@@ -45,37 +45,14 @@ extension PickerBody {
                 ForEach(bar.items) { item in appButton(item,bar:bar) }
                 if bar.total > bar.items.count { appArrow(1) }
             }
-            .frame(height:72)
-            HStack(spacing:8) {
-                Text(bar.selected.name).font(.system(size:15,weight:.semibold)).lineLimit(1)
-                if !model.cards.isEmpty && !bar.inWindows {
-                    Text("\(model.cards.count)").font(.system(size:11,weight:.semibold).monospacedDigit())
-                        .padding(.horizontal,7).padding(.vertical,2)
-                        .background(p.text.opacity(0.09),in:Capsule())
-                        .accessibilityLabel(tr("Окон \(model.cards.count)","Windows \(model.cards.count)"))
-                }
-                Rectangle().fill(p.text.opacity(strong ? 0.44:0.11)).frame(height:1).layoutPriority(-1)
-                if showArrows { arrow(-1) }
-                if bar.inWindows && model.selected != nil {
-                    Text(model.size.width < 460 ? "\(model.position+1) / \(model.cards.count)" :
-                        tr("Окно \(model.position+1) из \(model.cards.count)",
-                           "Window \(model.position+1) of \(model.cards.count)"))
-                        .fixedSize().foregroundStyle(p.tint)
-                } else {
-                    Text(model.size.width < 460 ? "\(bar.index+1) / \(bar.total)" :
-                        tr("Приложение \(bar.index+1) из \(bar.total)","App \(bar.index+1) of \(bar.total)"))
-                        .fixedSize().foregroundStyle(strong ? p.text:p.muted)
-                }
-                if showArrows { arrow(1) }
-            }
-            .font(.system(size:12,weight:.medium).monospacedDigit())
-            .padding(.horizontal,6).frame(height:28)
+            .frame(height:72).disabled(model.windowFilter != nil)
+            if model.windowFilter != nil { filterHeader }
+            else { applicationHeader(bar) }
             Group {
-                if model.cards.isEmpty {
-                    appPlaceholder(bar)
-                } else if model.style == .list {
-                    content.id(bar.selected.id)
-                } else {
+                if model.windowFilter != nil { filteredContent }
+                else if model.cards.isEmpty { appPlaceholder(bar) }
+                else if model.style == .list || model.style == .grid { content.id(bar.selected.id) }
+                else {
                     let range = model.layout.visibleRange(selected:model.position,count:model.cards.count)
                     HStack(spacing:8) {
                         ForEach(Array(model.cards[range])) { item in tile(item) }
@@ -83,30 +60,69 @@ extension PickerBody {
                 }
             }
             .frame(width:model.size.width-24,height:model.size.height-PickerLayout.applicationHeader)
-            HStack(spacing:14) {
-                let available = !model.cards.isEmpty || bar.status == .loading
-                if bar.inWindows {
-                    appHint("↑",tr("Приложения","Apps"))
-                    if available && model.size.width >= 556 { appHint("← →",tr("Выбрать окно","Select window")) }
-                } else if !available {
-                    appHint("← →",tr("Приложения","Apps"))
-                } else {
-                    appHint("\u{60}",tr("Окна","Windows"))
-                    if model.size.width >= 500 { appHint("⇧ Tab",tr("Назад","Back")) }
-                }
-                Spacer(minLength:0)
-                if model.size.width >= 404 || (!available && bar.inWindows) { appHint("esc",tr("Отмена","Cancel")) }
-                if available || !bar.inWindows {
-                    if model.size.width >= 620 {
-                        HStack(spacing:5) {
-                            Text(tr("Отпустите","Release")).foregroundStyle(strong ? p.text:p.muted)
-                            appHint(model.options.applicationShortcut.symbol,tr("для перехода","to switch"))
-                        }.font(.system(size:12)).fixedSize()
-                    } else { appHint("↩",tr("Открыть","Open")) }
-                }
+            if model.windowFilter == nil { applicationHints(bar) }
+            else {
+                HStack(spacing:16) {
+                    appHint("↑ ↓",tr("Выбор","Select"))
+                    appHint("↩",tr("Открыть","Open"))
+                    appHint("esc",tr("Отмена","Cancel"))
+                }.frame(height:24)
             }
-            .padding(.horizontal,6).frame(height:24)
         }
+    }
+
+    private func applicationHeader(_ bar:ApplicationBar) -> some View {
+        HStack(spacing:8) {
+            Text(bar.selected.name).font(.system(size:15,weight:.semibold)).lineLimit(1)
+            if !model.cards.isEmpty && !bar.inWindows {
+                Text("\(model.cards.count)").font(.system(size:11,weight:.semibold).monospacedDigit())
+                    .padding(.horizontal,7).padding(.vertical,2)
+                    .background(p.text.opacity(0.09),in:Capsule())
+                    .accessibilityLabel(tr("Окон \(model.cards.count)","Windows \(model.cards.count)"))
+            }
+            Rectangle().fill(p.text.opacity(strong ? 0.44:0.11)).frame(height:1).layoutPriority(-1)
+            windowFilterButton
+            if showArrows { arrow(-1) }
+            if bar.inWindows && model.selected != nil {
+                Text(model.size.width < 460 ? "\(model.position+1) / \(model.cards.count)" :
+                    tr("Окно \(model.position+1) из \(model.cards.count)",
+                       "Window \(model.position+1) of \(model.cards.count)"))
+                    .fixedSize().foregroundStyle(p.tint)
+            } else {
+                Text(model.size.width < 460 ? "\(bar.index+1) / \(bar.total)" :
+                    tr("Приложение \(bar.index+1) из \(bar.total)","App \(bar.index+1) of \(bar.total)"))
+                    .fixedSize().foregroundStyle(strong ? p.text:p.muted)
+            }
+            if showArrows { arrow(1) }
+        }
+        .font(.system(size:12,weight:.medium).monospacedDigit())
+        .padding(.horizontal,6).frame(height:28)
+    }
+
+    private func applicationHints(_ bar:ApplicationBar) -> some View {
+        HStack(spacing:14) {
+            let available = !model.cards.isEmpty || bar.status == .loading
+            if bar.inWindows {
+                appHint("↑",tr("Приложения","Apps"))
+                if available && model.size.width >= 556 { appHint("← →",tr("Выбрать окно","Select window")) }
+            } else if !available {
+                appHint("← →",tr("Приложения","Apps"))
+            } else {
+                appHint("\u{60}",tr("Окна","Windows"))
+                if model.size.width >= 500 { appHint("⇧ Tab",tr("Назад","Back")) }
+            }
+            Spacer(minLength:0)
+            if model.size.width >= 404 || (!available && bar.inWindows) { appHint("esc",tr("Отмена","Cancel")) }
+            if available || !bar.inWindows {
+                if model.size.width >= 620 {
+                    HStack(spacing:5) {
+                        Text(tr("Отпустите","Release")).foregroundStyle(strong ? p.text:p.muted)
+                        appHint(model.options.applicationShortcut.symbol,tr("для перехода","to switch"))
+                    }.font(.system(size:12)).fixedSize()
+                } else { appHint("↩",tr("Открыть","Open")) }
+            }
+        }
+        .padding(.horizontal,6).frame(height:24)
     }
 
     private func appButton(_ item:ApplicationBar.Item,bar:ApplicationBar) -> some View {
@@ -170,26 +186,48 @@ extension PickerBody {
 }
 
 extension PickerPanel {
+    // Keep the app rail in place while the number of windows changes.
+    private func fitApplicationPanel(in area:CGRect) {
+        guard shown, panel.frame.size != model.size else { return }
+        let size = model.size
+        let y = min(area.maxY-size.height,max(area.minY,panel.frame.maxY-size.height))
+        panel.setFrame(CGRect(x:(area.midX-size.width/2).rounded(),y:y.rounded(),
+                              width:size.width,height:size.height),display:true)
+    }
+
+    func resolveApplicationLayout(count:Int) {
+        guard let app = model.applications?.selected.id,
+              let screen = shown ? panel.screen:Displays.pointer else { return }
+        let profile = model.options.profile(.keyboard,for:app)
+        guard profile.style == .auto else { return }
+        let area = PickerLayout.area(in:screen.visibleFrame,icon:nil,edge:nil)
+        model.profile = profile.resolved(for:count)
+        model.layout = PickerLayout(applications:profile,available:area.size,
+                                    images:model.style != .list,count:count)
+        fitApplicationPanel(in:area)
+    }
+
     func showApplications(_ selection:ApplicationSelection,apps:[String:NSRunningApplication],options:Options,
                           preparing:Bool = false) -> Bool {
         guard let screen = panel.isVisible ? panel.screen:Displays.pointer else { return false }
         let area = PickerLayout.area(in:screen.visibleFrame,icon:nil,edge:nil)
         guard area.width >= 300, area.height >= 228 else { return false }
-        let profile = options.keyboard
+        let profile = options.profile(.keyboard,for:selection.app)
         let previous = model.applications
         let changed = previous?.selected.id != selection.app
-        if !shown {
+        if !shown || changed {
             // While the first images are in flight there is nothing to expose.
             // Keep the prepared layout. Every delivery still rechecks access.
             let emptyPreparation = !changed && model.cards.allSatisfy { $0.image == nil }
             let images = profile.style != .list && (emptyPreparation || CGPreflightScreenCaptureAccess())
-            let layout = PickerLayout(applications:profile,available:area.size,images:images)
+            let count = changed ? nil:selection.windows?.order.count
+            let layout = PickerLayout(applications:profile,available:area.size,images:images,count:count)
             if preparing && layout.style == .list { return false }
             // A prepared rail has not been shown yet. Recheck both grants on
             // reveal. Never briefly expose frames after access was revoked.
-            if !changed && (!images || !Access.allowed(selection.app)) { return false }
+            if !changed && ((!images && model.style != .list) || !Access.allowed(selection.app)) { return false }
             model.options = options
-            model.profile = profile
+            model.profile = profile.resolved(for:count ?? 0)
             model.edge = nil
             model.layout = layout
         }
@@ -201,6 +239,7 @@ extension PickerPanel {
         }
         guard let bar else { return false }
         if changed {
+            model.windowFilter = nil
             model.clearPointer()
             thumbnails.clear()
             model.visibility = { _,_ in }
@@ -211,7 +250,7 @@ extension PickerPanel {
         }
         model.applications = bar
         if preparing { return true }
-        if shown { announce() }
+        if shown { fitApplicationPanel(in:area);announce() }
         else {
             let size = model.size
             show(CGRect(x:(area.midX-size.width/2).rounded(),y:(area.midY-size.height/2).rounded(),

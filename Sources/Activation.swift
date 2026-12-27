@@ -43,6 +43,7 @@ final class Activation {
     private var check = FocusCheck(crossing:false)
     private var started: TimeInterval = 0
     private var keyCount: UInt32 = 0
+    private var dragGeneration:Int?
     private var age: TimeInterval { ProcessInfo.processInfo.systemUptime-started }
     // A counter suffices even in Dock-only mode. No key contents are read.
     private let keys: () -> UInt32
@@ -57,6 +58,7 @@ final class Activation {
     }
 
     func cancel() {
+        dragGeneration = nil
         serial += 1
         successfulToken = nil
         active = nil
@@ -98,9 +100,10 @@ final class Activation {
             }
         }
     }
-    func open(_ choice: Candidate, from origin: Candidate?) {
+    func open(_ choice: Candidate, from origin: Candidate?,duringDrag generation:Int? = nil) {
         guard choice.selectable else { return }
         cancel()
+        dragGeneration = generation
         active = choice
         previous = origin
         appAtStart = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -125,6 +128,10 @@ final class Activation {
 
     private func current(_ token:Int) -> Bool {
         guard serial == token else { return false }
+        if let change = dragGeneration, NSEvent.pressedMouseButtons != 1 || NSPasteboard(name:.drag).changeCount != change {
+            cancel()
+            return false
+        }
         guard keys() == keyCount else { cancel();return false }
         return true
     }

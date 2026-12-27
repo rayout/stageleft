@@ -36,9 +36,16 @@ extension SettingsView {
                     .accessibilityLabel(apps).disabled(!profile.wrappedValue.enabled)
                 }
             } else {
-                row(tr("Наведение в системном Dock","Hover over the macOS Dock"),
-                    tr("Щелчок по значку по-прежнему обрабатывает Dock.","The Dock still handles clicks on icons.")) {
+                row(tr("Показывать окна при наведении","Show windows on hover"),
+                    tr("На значках системного Dock и панели StageLeft.","On icons in the macOS Dock and the StageLeft Dock.")) {
                     toggle(profile.enabled,name:source.title)
+                }
+                rule()
+                let drag = tr("Перетаскивание файлов","Drag files to windows")
+                row(drag,tr("Перетащите файл на значок в Dock. Задержите его над карточкой и отпустите в открывшемся окне.",
+                            "Drag a file to a Dock icon. Hold it over a card, then drop it in the window that opens.")) {
+                    toggle(Binding(get:{ prefs.value.dragFiles != false },set:{ prefs.value.dragFiles = $0 }),name:drag)
+                        .disabled(!profile.wrappedValue.enabled)
                 }
             }
         }
@@ -62,12 +69,19 @@ extension SettingsView {
                 }
             }.padding(.vertical,10)
             rule()
-            row(tr("Размер","Size")) {
-                Picker("",selection:profile.size) {
-                    Text(tr("Малый","Small")).tag(0)
-                    Text(tr("Средний","Medium")).tag(1)
-                    Text(tr("Крупный","Large")).tag(2)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:268)
+            if profile.wrappedValue.style == .auto {
+                Text(tr("1–3 окна — лента, 4–8 — сетка, 9–16 — компактная сетка, от 17 — список с поиском.",
+                        "1–3 windows in a strip, 4–8 in a grid, 9–16 in a compact grid, 17+ in a searchable list."))
+                    .font(.system(size:12)).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    .padding(.vertical,12)
+            } else {
+                row(tr("Размер","Size")) {
+                    Picker("",selection:profile.size) {
+                        Text(tr("Малый","Small")).tag(0)
+                        Text(tr("Средний","Medium")).tag(1)
+                        Text(tr("Крупный","Large")).tag(2)
+                    }.labelsHidden().pickerStyle(.segmented).frame(width:268)
+                }
             }
             rule()
             slider(tr("Задержка показа","Show delay"),profile.delay)
@@ -77,11 +91,14 @@ extension SettingsView {
             }
             if profile.wrappedValue.style != .list {
                 rule()
-                row(tr("Крупный просмотр","Peek on hover"),
+                let peek = tr("Крупный просмотр",source == .keyboard ? "Window peek":"Peek on hover")
+                row(peek,source == .keyboard ?
+                    tr("Выделите миниатюру клавишами или наведите указатель на 0,4 с. Фокус останется в текущем окне.",
+                       "Pause on a thumbnail for 0.4 seconds with the keyboard or pointer. Focus stays in your current window.") :
                     tr("Задержите указатель на миниатюре на 0,4 с. Окно останется на месте, пока вы его не выберете.",
                        "Hover over a thumbnail for 0.4 seconds. The window stays put until you select it.")) {
                     toggle(Binding(get:{ profile.wrappedValue.showsPeek },set:{ profile.peek.wrappedValue = $0 }),
-                        name:tr("Крупный просмотр","Peek on hover"))
+                        name:peek)
                 }
             }
         }

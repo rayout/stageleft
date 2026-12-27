@@ -159,7 +159,20 @@ figcaption { text-align: center; margin: clamp(18px, 1.8vw, 28px) auto 0; positi
 #caption { font-size: .89rem; margin-top: 12px; color: #aeacb3; min-height: 1.6em }
 
 .pair { display: grid; grid-template-columns: 1fr 1.14fr; column-gap: 9%; row-gap: 42px; align-items: start; padding: clamp(72px, 8.5vw, 125px) 0 }
-#shortcuts { border-top: 1px solid var(--line) }
+#app-dock, #shortcuts { border-top: 1px solid var(--line) }
+.version a { text-decoration: underline; text-underline-offset: .2em; text-decoration-color: #ffffff55 }
+.version a:hover { color: var(--lime) }
+#app-dock { align-items: center }
+#app-dock p + p { margin-top: 1em }
+#app-dock p { text-wrap: pretty }
+#app-dock strong { white-space: nowrap; font-weight: 580; color: var(--text) }
+#app-dock p a { color: var(--lime); text-decoration: underline; text-underline-offset: .18em }
+#dock-shot {
+  max-width: 555px; min-width: 0; width: 100%; justify-self: center;
+  box-shadow: 0 25px 85px -34px #5d568b95, 0 15px 40px -15px #000b;
+}
+#dock-shot img { aspect-ratio: 1580 / 1480 }
+#viewer img[src$="/app-dock.png"] { width: min(94vw, 88vh, 930px); width: min(94vw, 88dvh, 930px) }
 h2 { font-size: clamp(42px, 4.65vw, 72px); line-height: 1.04; margin: 20px 0 }
 h3 { font-weight: 580; letter-spacing: -.025em; font-size: 1.35rem }
 .pair p { max-width: 39ch }
@@ -418,7 +431,7 @@ body:has(dialog[open]) { overflow: hidden }
 .window::after { pointer-events: none }
 html h1, html:lang(ru) h1 { font-size: clamp(53px, 5.79vw, 88px); line-height: 1.018 }
 html:lang(ru) h1 { font-size: clamp(52px, 5.24vw, 80px) }
-#shortcuts h2, .install h2 { font-size: clamp(39px, 4vw, 60px) }
+#app-dock h2, #shortcuts h2, .install h2 { font-size: clamp(39px, 4vw, 60px) }
 @media (max-width: 965px) {
   html h1, html:lang(ru) h1 { font-size: clamp(44px, 12.5vw, 83px) }
   html:lang(ru) .lead { max-width: 31rem }

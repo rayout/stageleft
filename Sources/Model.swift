@@ -3,8 +3,17 @@ import Foundation
 enum Invocation: String, Codable, CaseIterable {
     case dock, keyboard
 }
+enum WindowPrivacy: String, Codable, CaseIterable {
+    case normal, titlesOnly, `private`
+
+    // Unknown future restrictions must not re-enable previews on downgrade.
+    init(from decoder:Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        self = (try? value.decode(String.self)).flatMap(Self.init(rawValue:)) ?? .private
+    }
+}
 enum Presentation: String, Codable, CaseIterable, Identifiable {
-    case strip, grid, fan, stack, list
+    case strip, grid, fan, stack, list, auto
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -13,6 +22,7 @@ enum Presentation: String, Codable, CaseIterable, Identifiable {
         case .fan: return "fanblades"
         case .stack: return "square.stack.3d.up"
         case .list: return "list.bullet"
+        case .auto: return "wand.and.stars"
         }
     }
 }
@@ -26,6 +36,19 @@ struct Profile: Codable, Equatable {
     // Missing from older profiles. This only ever applies to a visible tile.
     var peek: Bool?
     var showsPeek: Bool { style != .list && peek != false }
+
+    // Resolve only the current picker. Keep the user's manual size in preferences.
+    func resolved(for count:Int) -> Profile {
+        guard style == .auto else { return self }
+        var result = self
+        switch count {
+        case ...3: result.style = .strip; result.size = 2
+        case 4...8: result.style = .grid; result.size = 1
+        case 9...16: result.style = .grid; result.size = 0
+        default: result.style = .list; result.size = 1
+        }
+        return result
+    }
     mutating func normalize() {
         size = min(2, max(0, size))
         delay = min(1000, max(0, delay))
@@ -114,9 +137,13 @@ struct Options: Codable, Equatable {
     }
     var switchesApps: Bool { keyboard.enabled && applicationShortcut != .off }
     var excluded = [String:Set<Invocation>]()
+    private var windowPrivacy: [String:WindowPrivacy]?
+    var protectedApps: [String] { windowPrivacy?.keys.sorted() ?? [] }
+    var dragFiles: Bool?
     var onboarded = false
     // Missing in existing preferences. Upgrading must never opt a user in.
     var rememberPreviews: Bool?
+    var refreshOnLeave: Bool?
     var preloadAtLaunch: Bool?
     var requestsImages:Bool {
         (dock.enabled && dock.style != .list) || (keyboard.enabled && keyboard.style != .list)
@@ -137,8 +164,23 @@ struct Options: Codable, Equatable {
         }
     }
 
+    func privacy(for bundle:String) -> WindowPrivacy { windowPrivacy?[bundle] ?? .normal }
+
+    mutating func setPrivacy(_ policy:WindowPrivacy,for bundle:String) {
+        guard !bundle.isEmpty else { return }
+        var rules = windowPrivacy ?? [:]
+        rules[bundle] = policy == .normal ? nil : policy
+        windowPrivacy = rules.isEmpty ? nil : rules
+    }
+
+    func profile(_ source:Invocation,for bundle:String,count:Int? = nil) -> Profile {
+        var profile = source == .dock ? dock : keyboard
+        if privacy(for:bundle) != .normal || (source == .dock && !dock.enabled) { profile.style = .list }
+        return count.map { profile.resolved(for:$0) } ?? profile
+    }
+
     private func canRemember(_ bundle:String) -> Bool {
-        usesImages && !bundle.isEmpty && excluded[bundle]?.isEmpty != false
+        usesImages && !bundle.isEmpty && excluded[bundle]?.isEmpty != false && privacy(for:bundle) == .normal
     }
 
     func preloadAllowed(_ bundle:String) -> Bool {
@@ -151,6 +193,8 @@ struct Options: Codable, Equatable {
     func allows(_ source: Invocation, _ bundle: String) -> Bool {
         (source == .dock ? dock : keyboard).enabled && excluded[bundle]?.contains(source) != true
     }
+    // Turning off hover still allows explicit clicks, never an excluded app.
+    func allowsDockClick(_ bundle:String) -> Bool { excluded[bundle]?.contains(.dock) != true }
     mutating func normalize() {
         dock.normalize()
         keyboard.normalize()

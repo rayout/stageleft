@@ -47,6 +47,7 @@ enum StageLeft {
         prefs.languageChanged = { [weak self] in
             guard let self else { return }
             self.installMainMenu()
+            self.settings.engine.appDock.refresh()
             self.dismissBanner?.cancel()
             self.banner?.orderOut(nil)
             self.banner = nil
@@ -72,6 +73,17 @@ enum StageLeft {
             self.updateStatus()
             self.visibleMenu?.update()
         }
+        settings.engine.appDock.openSettings = { [weak self] in
+            self?.settings.dockSection = .general
+            self?.settings.page = .appDock
+            self?.showSettings()
+        }
+        settings.engine.appDock.editGroups = { [weak self] key in
+            self?.settings.requestedGroup = key
+            self?.settings.dockSection = .apps
+            self?.settings.page = .appDock
+            self?.showSettings()
+        }
         settings.updates.badgeChanged = { [weak self] in
             self?.updateStatusIcon()
             self?.visibleMenu?.update()
@@ -91,7 +103,8 @@ enum StageLeft {
         }
         let title = unread ? tr("StageLeft, доступно обновление","StageLeft, update available"):"StageLeft"
         status.button?.setAccessibilityLabel(title)
-        status.button?.toolTip = settings.message.isEmpty ? title:settings.message
+        let summary = unread ? settings.updates.notes?.localized.summary:nil
+        status.button?.toolTip = settings.message.isEmpty ? [title,summary].compactMap { $0 }.joined(separator:"\n"):settings.message
     }
 
     private func updateStatus() {
@@ -148,7 +161,9 @@ enum StageLeft {
         if !prefs.value.onboarded { item(tr("Настройка не завершена","Finish setup")) }
         else if !settings.paused {
             let v = prefs.value
-            if !v.dock.enabled && !v.keyboard.enabled { item(tr("Выключено","Off")) }
+            if !v.dock.enabled && !v.keyboard.enabled {
+                item(prefs.appDock.enabled ? tr("Панель включена","App Dock enabled"):tr("Выключено","Off"))
+            }
             else if !access.hasWindowTarget { item(tr("Нужен доступ к окнам","Window access needed")) }
             else {
                 if v.dock.enabled {
@@ -173,9 +188,18 @@ enum StageLeft {
         menu.addItem(.separator())
         if let latest = settings.updates.available, prefs.value.onboarded {
             item(tr("Доступна StageLeft \(latest.version)…","StageLeft \(latest.version) available…"),#selector(showUpdates))
+            if let row = menu.items.last,let notes = settings.updates.notes?.localized {
+                row.image = NSImage(systemSymbolName:"sparkles",accessibilityDescription:nil)
+                if #available(macOS 14.4,*) { row.subtitle = notes.summary }
+                else { item(notes.summary,#selector(showUpdates)) }
+                row.toolTip = notes.items.map { "• " + $0 }.joined(separator:"\n")
+                row.setAccessibilityHelp(notes.summary)
+            }
         }
         item(tr("Настройки…","Settings…"),#selector(showSettings),key:",")
         if prefs.value.onboarded {
+            item(tr("Панель StageLeft","StageLeft Dock"),#selector(toggleAppDock))
+            menu.items.last?.state = prefs.appDock.enabled ? .on:.off
             item(settings.paused ? tr("Возобновить","Resume"):tr("Приостановить","Pause"),#selector(pause))
         }
         menu.addItem(.separator())
@@ -183,6 +207,7 @@ enum StageLeft {
     }
 
     @objc private func pause() { settings.togglePause() }
+    @objc private func toggleAppDock() { prefs.appDock.enabled.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func showUpdates() {

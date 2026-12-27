@@ -15,7 +15,7 @@ struct Render {
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
         let prefs = Preferences(defaults:defaults)
-        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.5"))
+        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.3.2"))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:870,height:736),
             styleMask:[.borderless],backing:.buffered,defer:false)
         window.isOpaque = false
@@ -24,6 +24,75 @@ struct Render {
         window.ignoresMouseEvents = true
         window.setFrameOrigin(CGPoint(x:-8600,y:-8000))
         var number = 0
+
+        if args.contains("--dock-changes") {
+            prefs.value.onboarded = true
+            let engine = settings.engine
+            let bar = engine.appDock
+            var scans = 0
+            bar.applications = { scans += 1;return [] }
+            prefs.appDock.enabled = true
+            prefs.appDock.visibility = .edge
+            prefs.appDock.showFolders = false
+            bar.configure(engine)
+            defer { bar.stop() }
+            guard let host = bar.hosts.first else { exit(4) }
+            host.window.ignoresMouseEvents = true
+            host.window.alphaValue = 0
+            let sizes = Array(stride(from:32,through:72,by:2))+[52]
+            for baseline in [true,false] {
+                scans = 0
+                let start = ProcessInfo.processInfo.systemUptime
+                for size in sizes {
+                    let old = prefs.appDock
+                    prefs.appDock.size = size
+                    if baseline { bar.configure(engine) } else { bar.settingsChanged(from:old) }
+                    guard host.layout.iconSize == CGFloat(size) else { exit(6) }
+                }
+                print("Size changes",sizes.count,baseline ? "configure":"settingsChanged","app scans",scans,
+                      "ms",Int((ProcessInfo.processInfo.systemUptime-start)*1000))
+                precondition(scans == (baseline ? sizes.count:0))
+            }
+            let old = prefs.appDock
+            prefs.appDock.hide("test.app")
+            bar.settingsChanged(from:old)
+            precondition(scans == 1)
+            return
+        }
+
+        // The real Dock fills its panel. The settings sample is inside a
+        // scroll view and the vertical version is scaled. Click in window
+        // coordinates without posting an event to the user's session.
+        func checkSample(_ root:NSView,_ name:String) {
+            func find(_ view:NSView) -> AppDockStrip? {
+                if let sample = view as? AppDockStrip { return sample }
+                for child in view.subviews {
+                    if let sample = find(child) { return sample }
+                }
+                return nil
+            }
+            guard let strip = find(root),let tile = strip.tiles[.app("com.apple.finder")],
+                  let previous = strip.tiles[.app("com.apple.Safari")],previous.icon.active,
+                  !tile.icon.active,strip.pinDrop == nil else {
+                print("Missing settings sample",name);exit(7)
+            }
+            let before = prefs.appDock
+            func center(_ tile:AppDockTile) -> CGPoint {
+                tile.convert(CGPoint(x:tile.bounds.midX,y:tile.bounds.midY),to:nil)
+            }
+            func event(_ type:NSEvent.EventType,_ point:CGPoint) -> NSEvent {
+                NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            }
+            tile.mouseDown(with:event(.leftMouseDown,center(tile)))
+            tile.mouseUp(with:event(.leftMouseUp,center(previous)))
+            guard previous.icon.active,!strip.pressed else { print("Release outside selected a tile",name);exit(7) }
+            tile.mouseDown(with:event(.leftMouseDown,center(tile)))
+            tile.mouseUp(with:event(.leftMouseUp,center(tile)))
+            guard tile.icon.active,!previous.icon.active,!strip.pressed,prefs.appDock == before else {
+                print("Sample click failed",name,center(tile),tile.frame);exit(7)
+            }
+        }
 
         func save<V:View>(_ root:V,_ width:CGFloat,_ height:CGFloat,_ name:String) throws {
             let frame = CGRect(x:0,y:0,width:width,height:height)
@@ -35,10 +104,31 @@ struct Render {
             window.orderBack(nil)
             RunLoop.main.run(until:Date(timeIntervalSinceNow:0.23))
             host.layoutSubtreeIfNeeded()
+            if name.hasSuffix("-edit-group") {
+                // SwiftUI inserts the text field on the next layout pass.
+                // Wait for that specific field to be in the viewport.
+                func visibleEditor(_ view:NSView) -> Bool {
+                    if let field = view as? NSTextField,field.isEditable,
+                       field.stringValue == prefs.appDock.groups.last?.name {
+                        let rect = field.convert(field.bounds,to:host)
+                        return host.bounds.contains(rect) && !field.visibleRect.isEmpty
+                    }
+                    return view.subviews.contains(where:visibleEditor)
+                }
+                let until = Date(timeIntervalSinceNow:2)
+                while !visibleEditor(host) && Date() < until {
+                    RunLoop.main.run(until:Date(timeIntervalSinceNow:0.025))
+                    host.layoutSubtreeIfNeeded()
+                }
+                guard visibleEditor(host) else { print("Group editor outside viewport",name);exit(8) }
+            }
             guard let bitmap = host.bitmapImageRepForCachingDisplay(in:frame) else { exit(3) }
             host.cacheDisplay(in:frame,to:bitmap)
             guard let png = bitmap.representation(using:.png,properties:[:]) else { exit(4) }
             try png.write(to:folder.appendingPathComponent(name+".png"))
+            if args.contains("--app-dock"),settings.dockSection != .apps {
+                checkSample(host,name)
+            }
             number += 1
             window.orderOut(nil)
             window.contentView = nil
@@ -51,6 +141,113 @@ struct Render {
             options.theme = theme
             prefs.value = options
             let prefix = theme.rawValue+"-"
+            if args.contains("--app-dock") {
+                options.onboarded = true
+                options.excluded["com.apple.Notes"] = [.dock]
+                prefs.value = options
+                settings.access = .init(control:true,dock:.allowed,full:true,images:true,keyboard:true)
+                settings.page = .appDock
+                var bar = AppDockOptions()
+                bar.enabled = true
+                prefs.appDock = bar
+                settings.applyDockClick(.focusOrPreviews,to:["com.apple.finder","com.apple.Notes","com.apple.mail"])
+                precondition(prefs.appDock.clickApps == ["com.apple.finder","com.apple.mail"])
+                precondition(!settings.message.isEmpty && prefs.appDock.pinned.isEmpty)
+                settings.applyDockClick(.cycle,to:["com.apple.mail"])
+                precondition(prefs.appDock.click(for:"com.apple.finder") == .focusOrPreviews && settings.message.isEmpty)
+                precondition(Preferences(defaults:defaults).appDock == prefs.appDock)
+                for part in AppDockSection.allCases {
+                    if part == .look { bar.indicator = .number }
+                    if part == .actions {
+                        bar.surface = .solid
+                        bar.indicator = .line
+                        bar.setClick(.focusOrPreviews,for:"com.apple.finder")
+                    }
+                    settings.dockSection = part
+                    prefs.appDock = bar
+                    try save(SettingsView(model:settings,prefs:prefs),790,740,prefix+part.rawValue)
+                }
+                settings.dockSection = .general
+                bar.edge = .left
+                bar.alignment = .end
+                bar.surface = .minimal
+                prefs.appDock = bar
+                try save(SettingsView(model:settings,prefs:prefs),790,790,prefix+"side")
+                bar.edge = .bottom
+                bar.size = 72
+                bar.gap = 32
+                prefs.appDock = bar
+                settings.dockSection = .look
+                try save(SettingsView(model:settings,prefs:prefs),790,620,prefix+"large")
+                settings.dockSection = .apps
+                let apps = ["com.apple.finder","com.apple.Safari","com.apple.mail","com.apple.Notes","com.apple.Preview"]
+                bar.makeGroup(Array(apps.suffix(3)),name:tr("Каждый день","Every day"))
+                for id in apps.prefix(2) { bar.pin(id) }
+                prefs.appDock = bar
+                try save(SettingsView(model:settings,prefs:prefs),790,780,prefix+"groups")
+                for id in ["TextEdit","systempreferences","Terminal","calculator","iCal","reminders","Dictionary","Music"] {
+                    bar.pin("com.apple."+id)
+                }
+                bar.makeGroup(["com.apple.Maps","com.apple.weather"],name:tr("В дороге","On the go"))
+                prefs.appDock = bar
+                settings.requestedGroup = bar.groups.last?.id
+                try save(SettingsView(model:settings,prefs:prefs),790,555,prefix+"edit-group")
+                precondition(settings.requestedGroup == nil && prefs.appDock == bar)
+                let members = apps.enumerated().compactMap { index,id -> AppDockMember? in
+                    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:id) else { return nil }
+                    return AppDockMember(id:id,name:url.deletingPathExtension().lastPathComponent,
+                        image:NSWorkspace.shared.icon(forFile:url.path),available:true,running:index != 2,active:index == 1)
+                }
+                let icon = AppDockIcon(name:tr("Каждый день","Every day"),image:Brand.icon,members:members)
+                let grid = AppDockGroupGrid(icon:icon,palette:Palette(dark:dark,accent:options.accent),choose:{ _ in },manage:{})
+                try save(grid,304,236,prefix+"group-grid")
+                continue
+            }
+            if args.contains("--updates") {
+                options.onboarded = true
+                prefs.value = options
+                let notes = try Data(contentsOf:URL(fileURLWithPath:"App/WhatsNew.json"))
+                let version = try JSONDecoder().decode(ReleaseNotes.self,from:notes).version
+                defaults.set("v"+version,forKey:"releaseTag")
+                defaults.set(Date(timeIntervalSince1970:1798106400),forKey:"releaseCheckedAt")
+                for available in [true,false] {
+                    if available { defaults.set(notes,forKey:UpdateChecker.notesKey) }
+                    else { defaults.removeObject(forKey:UpdateChecker.notesKey) }
+                    let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.3.0"))
+                    sample.access = .init(control:true,finder:.allowed,dock:.allowed,images:true)
+                    sample.page = .updates
+                    try save(SettingsView(model:sample,prefs:prefs),790,555,
+                             prefix+(available ? "whats-new":"no-notes"))
+                }
+                defaults.removeObject(forKey:"releaseTag")
+                defaults.removeObject(forKey:"releaseCheckedAt")
+                continue
+            }
+            if args.contains("--profiles") {
+                options.onboarded = true
+                options.keyboard.enabled = true
+                options.applicationShortcut = .option
+                options.keyboard.style = .auto
+                options.dock.style = .auto
+                options.preloadAtLaunch = true
+                options.rememberPreviews = true
+                options.refreshOnLeave = true
+                options.setPrivacy(.private,for:"com.apple.finder")
+                options.setPrivacy(.titlesOnly,for:"com.apple.mail")
+                options.excluded["com.apple.Notes"] = [.keyboard]
+                prefs.value = options
+                settings.access = .init(control:true,dock:.allowed,full:true,images:true,keyboard:true)
+                var bar = AppDockOptions()
+                bar.enabled = true
+                bar.pin("com.apple.finder")
+                bar.pin("com.apple.Safari")
+                prefs.appDock = bar
+                for page in [SectionID.general,.dock,.keyboard,.exclusions,.appDock] {
+                    settings.page = page
+                    try save(SettingsView(model:settings,prefs:prefs),790,860,prefix+page.rawValue)
+                }
+                continue
+            }
             if args.contains("--language") {
                 options.onboarded = true
                 options.keyboard.enabled = true
@@ -109,9 +306,9 @@ struct Render {
                 settings.page = page
                 try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+page.rawValue)
             }
-            defaults.set("v0.2.6",forKey:"releaseTag")
+            defaults.set("v0.3.2",forKey:"releaseTag")
             defaults.set(Date(timeIntervalSince1970:1798106400),forKey:"releaseCheckedAt")
-            let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.2.5"))
+            let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.3.1"))
             sample.access = settings.access
             sample.page = .updates
             try save(SettingsView(model:sample,prefs:prefs),790,555,prefix+"updates-available")

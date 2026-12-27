@@ -14,7 +14,7 @@ enum Demo {
         model.icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.apple.finder").map {
             NSWorkspace.shared.icon(forFile:$0.path)
         }
-        model.profile = profile
+        model.profile = profile.resolved(for:count)
         model.options = options
         model.edge = edge ?? (source == .dock ? .bottom:nil)
         model.layout = PickerLayout(profile:profile,count:count,available:area,edge:model.edge)
@@ -37,6 +37,7 @@ enum Demo {
             model.hover = nil
             model.cards.remove(at:index)
             if model.selected == id { model.selected = model.cards.first?.id }
+            model.profile = profile.resolved(for:model.cards.count)
             model.layout = PickerLayout(profile:profile,count:model.cards.count,available:area,edge:model.edge)
         }
     }
@@ -103,13 +104,18 @@ struct LiveExample: View {
     @StateObject private var model = PickerState()
     @ViewState private var cycle = 0
     @ViewState private var shown = true
+    @ViewState private var sampleCount = 3
     var profile: Profile { source == .dock ? options.dock:options.keyboard }
+
+    private func fill() {
+        Demo.fill(model,options:options,source:source,count:profile.style == .auto ? sampleCount:3)
+    }
 
     var body: some View {
         VStack(spacing:8) {
             GeometryReader { bounds in
                 let factor = min((bounds.size.width-28)/max(1,model.size.width),
-                    (bounds.size.height-20)/max(1,model.size.height),0.63+CGFloat(profile.size)*0.12)
+                    (bounds.size.height-20)/max(1,model.size.height),0.63+CGFloat(model.profile.size)*0.12)
                 ZStack {
                     LinearGradient(colors:[Palette.color(0x4C4168),Palette.color(0xB18499),Palette.color(0xF0AD78)],
                         startPoint:.topLeading,endPoint:.bottomTrailing)
@@ -141,12 +147,19 @@ struct LiveExample: View {
             HStack {
                 Text(tr("Пример на вымышленных окнах","Preview with sample windows"))
                     .font(.system(size:11)).foregroundStyle(.primary.opacity(0.78))
+                if profile.style == .auto {
+                    let label = tr("Окон в примере","Sample window count")
+                    Picker(label,selection:$sampleCount) {
+                        ForEach([3,6,12,17],id:\.self) { Text(String($0)).tag($0) }
+                    }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width:148)
+                        .accessibilityLabel(label)
+                }
                 Spacer()
                 Button {
                     cycle += 1
                     let token = cycle
                     shown = false
-                    Demo.fill(model,options:options,source:source)
+                    fill()
                     DispatchQueue.main.asyncAfter(deadline:.now()+profile.delay/1000) {
                         if token == cycle { shown = true }
                     }
@@ -155,7 +168,8 @@ struct LiveExample: View {
                 .font(.system(size:12,weight:.medium))
             }.padding(.horizontal,2)
         }
-        .onChange(of:options,initial:true) { Demo.fill(model,options:options,source:source) }
-        .onChange(of:source) { Demo.fill(model,options:options,source:source) }
+        .onChange(of:options,initial:true) { fill() }
+        .onChange(of:source) { fill() }
+        .onChange(of:sampleCount) { fill() }
     }
 }

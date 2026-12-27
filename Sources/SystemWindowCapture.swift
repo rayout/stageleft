@@ -76,6 +76,10 @@ actor PreviewCapture {
         return windows.filter { counts[$0.id]?.count == 1 }
     }
 
+    func invalidated(_ windows:[PreviewWindow]) -> [PreviewWindow] {
+        PreviewWindow.invalidated(windows)
+    }
+
     func availability(_ window:PreviewWindow,original:CGSize? = nil) -> PreviewWindow.Availability {
         let element = window.target.element
         var pid:pid_t = 0

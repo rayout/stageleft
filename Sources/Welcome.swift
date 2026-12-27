@@ -131,7 +131,7 @@ extension SettingsView {
                     }
                     if AccessState.limitedAccess && !model.access.full {
                         HStack(spacing:16) {
-                            Button(tr("Выбрать приложения…","Choose apps…")) { model.chooseApplication(false) }
+                            Button(tr("Выбрать приложения…","Choose apps…")) { model.chooseApplication(.access) }
                             if model.access.control && missing.contains("com.apple.dock") && model.access.dock == .missing {
                                 Button(tr("Найти Dock в Finder","Show Dock in Finder")) { model.revealDock() }
                                     .help(tr("Перетащите выделенный Dock из Finder в окно выбора приложений.",
@@ -240,7 +240,10 @@ extension SettingsView {
             return tr("Нет ответа от \(names). Нажмите «Проверить снова».",
                       "No response from \(names). Click Check again.")
         }
-        if model.access.full && missing.isEmpty { return tr("Разрешено читать названия, переключать и закрывать окна всех приложений.","StageLeft can read window titles, switch windows and close them in all apps.") }
+        if model.access.full && missing.isEmpty {
+            return tr("StageLeft может читать названия, переключать, сворачивать, разворачивать и закрывать окна всех приложений.",
+                      "StageLeft can read window titles and switch, minimize, zoom or close windows in any app.")
+        }
         let denied = missing.filter { model.access.readiness($0) == .refused }
         if !denied.isEmpty {
             let names = targetNames(denied)
@@ -248,17 +251,19 @@ extension SettingsView {
                       "Access to \(names) was denied. Review StageLeft in System Settings and click Check again.")
         }
         if AccessState.limitedAccess {
-            if missing.isEmpty { return tr("Можно читать названия, переключать и закрывать окна разрешённых приложений.",
-                "StageLeft can read titles, switch and close windows in the apps you allowed.") }
+            if missing.isEmpty {
+                return tr("StageLeft может читать названия, переключать, сворачивать, разворачивать и закрывать окна разрешённых приложений.",
+                          "StageLeft can read window titles and switch, minimize, zoom or close windows in the apps you allowed.")
+            }
             let target = targetNames(missing.filter { model.access.readiness($0) != .unavailable })
             if model.access.control {
                 return tr("Нажмите ⓘ рядом со StageLeft. Для фоновой работы выберите «В любое время» у \(target).",
                     "Click ⓘ next to StageLeft and choose Anytime for \(target) to allow background access.")
             }
-            return tr("Чтобы видеть названия, переключать и закрывать окна, разрешите доступ к \(target). Вместо Finder можно выбрать свои приложения.",
-                "Allow \(target) to list, switch and close windows. You can choose your own apps instead of Finder.")
+            return tr("Для чтения названий, переключения, сворачивания, разворачивания и закрытия окон разрешите доступ к \(target). Вместо Finder можно выбрать свои приложения.",
+                "Allow access to \(target) to read titles and switch, minimize, zoom or close windows. You can choose other apps instead of Finder.")
         }
-        return tr("«Универсальный доступ» позволяет читать названия, переключать и закрывать окна. Включите StageLeft в настройках macOS.",
-            "Enable StageLeft in Accessibility to list, switch and close windows.")
+        return tr("«Универсальный доступ» позволяет читать названия, переключать, сворачивать, разворачивать и закрывать окна. Включите StageLeft в настройках macOS.",
+            "Enable StageLeft in Accessibility to read titles and switch, minimize, zoom or close windows.")
     }
 }

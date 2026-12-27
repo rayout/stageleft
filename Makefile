@@ -13,6 +13,7 @@ TESTS := $(patsubst Tests/%.swift,$(OUT)/%,$(wildcard Tests/*.swift))
 all: app
 app: $(BUNDLE)/_CodeSignature/CodeResources
 verify: app
+	@test "$$(plutil -extract version raw App/WhatsNew.json)" = "$$(plutil -extract CFBundleShortVersionString raw $(BUNDLE)/Info.plist)" || { echo "Update App/WhatsNew.json for this version"; exit 1; }
 	plutil -lint $(BUNDLE)/Info.plist $(BUNDLE)/Resources/ru.lproj/InfoPlist.strings
 	codesign --verify --strict --verbose=2 "$(APP)"
 	file "$(BUNDLE)/MacOS/StageLeft"
@@ -47,8 +48,9 @@ $(OUT)/PreviewBench: $(SOURCES) Tests/Support/PreviewBench.swift Makefile | $(OU
 	@for source in $(filter %.swift,$^); do cat "$$source"; echo; done | \
 	    $(SWIFT) -O -whole-module-optimization -module-name PreviewBench - -o "$@"
 
-test: $(OUT)/CoreTests
-	./$(OUT)/CoreTests
+CHECKS := $(addprefix $(OUT)/,CoreTests DragTest PolicyTests SnapshotTests WindowActionTests AppDockTests)
+test: $(CHECKS)
+	@set -e; for check in $(CHECKS); do "./$$check"; done
 
 tools: $(TESTS)
 

@@ -113,12 +113,13 @@ struct PreviewBench {
         try FileManager.default.createDirectory(at:path.deletingLastPathComponent(),withIntermediateDirectories:true)
         let plist:[String:Any] = ["CFBundleIdentifier":identifier,"CFBundleName":"StageLeftBenchFixture",
             "CFBundleExecutable":"StageLeftBenchFixture","CFBundlePackageType":"APPL","CFBundleVersion":"1",
-            "LSUIElement":true]
+            "LSUIElement":!CommandLine.arguments.contains("resources")]
         try PropertyListSerialization.data(fromPropertyList:plist,format:.xml,options:0)
             .write(to:contents.appendingPathComponent("Info.plist"),options:.atomic)
         try Data(contentsOf:executable).write(to:path,options:.atomic)
         try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:path.path)
         let config = NSWorkspace.OpenConfiguration()
+        if CommandLine.arguments.contains("resources") { config.arguments = ["--resources"] }
         config.activates = false
         config.addsToRecentItems = false
         config.createsNewApplicationInstance = true
@@ -142,7 +143,7 @@ struct PreviewBench {
     }
 
     @MainActor private static func makeWindows() {
-        NSApp.setActivationPolicy(.accessory)
+        if !CommandLine.arguments.contains("--resources") { NSApp.setActivationPolicy(.accessory) }
         DispatchQueue.main.async {
             guard let frame = NSScreen.screens.first?.visibleFrame else { exit(2) }
             let root = NSMenu()
@@ -201,9 +202,9 @@ struct PreviewBench {
     @MainActor static func measure(_ owner:NSRunningApplication) async {
         let groups = Set(CommandLine.arguments.dropFirst(2))
         guard !owner.isActive else { print("Unexpected sample activation");failed = true;return }
-        guard !groups.isEmpty,groups.isSubset(of:["dock","sources","priority","tab","memory","panel"]),
+        guard !groups.isEmpty,groups.isSubset(of:["dock","sources","priority","tab","memory","panel","resources","policies"]),
               let screen = NSScreen.screens.first else {
-            print("Use --run followed by dock, sources, priority, tab, memory or panel"); failed = true;return
+            print("Use --run followed by dock, sources, priority, tab, memory, resources, policies or panel"); failed = true;return
         }
         let suite = "local.stageleft.timing.\(getpid())"
         let defaults = UserDefaults(suiteName:suite)!
@@ -227,6 +228,8 @@ struct PreviewBench {
             print("Invalid fixture",rows.count,rows.filter { $0.window != nil }.count); failed = true; return
         }
         print("Fixture windows",rows.count,"direct identifiers",rows.filter { $0.captureID != nil }.count)
+        if groups.contains("resources") { await backgroundResources(owner,rows) }
+        if groups.contains("policies") { await checkPolicies(owner,engine,anchor) }
         if groups.contains("dock") {
             prefs.value.dock.style = .list
             for n in [1,4] {
@@ -373,6 +376,60 @@ struct PreviewBench {
         if owner.isActive || engine.keyboard.enabled { print("Unexpected activation");failed = true }
     }
 
+    @MainActor private static func checkPolicies(_ app:NSRunningApplication,_ engine:Switcher,_ anchor:Anchor) async {
+        let panel = engine.picker
+        let model = panel.model
+        let original = engine.prefs.value
+        defer { engine.cancel();engine.prefs.value = original }
+        engine.prefs.value.keyboard.style = .auto
+        engine.prefs.value.dock.style = .auto
+        for rule in [WindowPrivacy.private,.titlesOnly,.normal] {
+            engine.prefs.value.setPrivacy(rule,for:identifier)
+            for keys in [false,true] {
+                guard engine.seed(app) else { print("Lost foreground"); failed = true;return }
+                let count = panel.thumbnails.captureCount
+                if keys { engine.keyboard.send(.application(1)) }
+                else { engine.hover(app,at:anchor) }
+                guard await until(now+1800,{ panel.shown && model.cards.count == letters.count }) else {
+                    print("Missing panel",rule,keys);failed = true;return
+                }
+                if rule == .normal {
+                    guard model.style == .grid, model.profile.size == 0,
+                          await until(now+1500,{ model.cards.contains { $0.image != nil } })
+                    else { print("No normal images",keys);failed = true;return }
+                } else {
+                    if keys { engine.keyboard.send(.window(1)) }
+                    guard let row = model.cards.last else { failed = true;return }
+                    model.point(at:row.id,inside:true)
+                    await wait(0.52)
+                    let hidden = rule == .private
+                    guard model.style == .list, !panel.peek.shown, panel.thumbnails.captureCount == count,
+                          model.cards.allSatisfy({ card in
+                              card.image == nil && card.liveFrame == nil && !card.loading &&
+                              model.announcement(card).contains("Sample ") != hidden &&
+                              (!hidden || card.status.isEmpty)
+                          }) else { print("Private data exposed",rule,keys);failed = true;return }
+                    if !keys && hidden {
+                        guard await until(now+1200,{ model.cards.last?.actions.canPin == true }) else {
+                            print("Pin disabled");failed = true;return
+                        }
+                        model.act(row.id,.pin)
+                        guard model.pinned.contains(row.id),model.cards.last?.id == row.id
+                        else { print("Pin moved current session");failed = true;return }
+                        engine.cancel()
+                        engine.hover(app,at:anchor)
+                        guard await until(now+1200,{ panel.shown && model.cards.first?.id == row.id }),
+                              model.pinned.contains(row.id)
+                        else { print("Pinned window lost");failed = true;return }
+                    }
+                }
+                engine.cancel()
+                guard !panel.shown,model.cards.isEmpty else { failed = true;return }
+            }
+        }
+        print("PASS Dock + Tab private labels, titles only, no reads, no Peek, pin ordering and automatic grid")
+    }
+
     @MainActor private static func queueTiming(_ rows:[Candidate]) async {
         let model = PickerState()
         model.profile.style = .grid
@@ -443,6 +500,59 @@ struct PreviewBench {
             bytes[i] = 0xff000000 | tone
         }
         return c.makeImage()!
+    }
+
+    // Measure the verifier in a steady state. Only the test process and the
+    // named fixture are inspected. The timer never samples image contents.
+    private struct Usage {
+        let cpu:Double
+        let memory:UInt64
+        let wakeups:UInt64
+        init?() {
+            var info = rusage_info_v4()
+            let code = withUnsafeMutablePointer(to:&info) { p in
+                p.withMemoryRebound(to:rusage_info_t?.self,capacity:1) {
+                    proc_pid_rusage(getpid(),RUSAGE_INFO_V4,$0)
+                }
+            }
+            var r = rusage()
+            guard code == 0,getrusage(RUSAGE_SELF,&r) == 0 else { return nil }
+            func seconds(_ t:timeval) -> Double { Double(t.tv_sec)+Double(t.tv_usec)/1e6 }
+            cpu = seconds(r.ru_utime)+seconds(r.ru_stime)
+            memory = info.ri_phys_footprint
+            wakeups = info.ri_interrupt_wkups
+        }
+    }
+
+    @MainActor private static func backgroundResources(_ owner:NSRunningApplication,_ rows:[Candidate]) async {
+        guard owner.activationPolicy == .regular, !owner.isActive else {
+            print("No inactive regular fixture");failed = true;return
+        }
+        var settings = Options()
+        settings.onboarded = true
+        settings.rememberPreviews = true
+        let cache = FocusedPreviews()
+        cache.configure(settings:settings,running:true,apps:[owner])
+        defer { cache.configure(settings:settings,running:false) }
+        let sources = WindowSources()
+        for (i,row) in rows.enumerated() {
+            guard let target = row.handle,let source = try? await sources.window(for:row.id,among:rows),
+                  source.title == row.rawTitle else { failed = true;return }
+            cache.insert(bitmap(i),for:PreviewWindow(target:target,id:source.windowID))
+        }
+        await wait(1.5)
+        guard cache.count == rows.count,let start = Usage() else {
+            print("Unexpected sample count",cache.count);failed = true;return
+        }
+        let t = now
+        await wait(10)
+        let elapsed = (now-t)/1000
+        guard cache.count == rows.count,let end = Usage(), !owner.isActive else {
+            print("Fixture changed");failed = true;return
+        }
+        print(String(format:"resources %.2fs process CPU %.3f%%, interrupt wakeups %.2f/s, footprint %.2f -> %.2f MiB",
+            elapsed,(end.cpu-start.cpu)*100/elapsed,Double(end.wakeups-start.wakeups)/elapsed,
+            Double(start.memory)/1048576,Double(end.memory)/1048576))
     }
 
     @MainActor private static func memoryTiming(_ owner:NSRunningApplication,_ rows:[Candidate]) async {

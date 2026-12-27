@@ -4,11 +4,12 @@ import SwiftUI
 // Use the property wrapper on command-line SDKs that lack the SwiftUI State macro.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
-enum Edge { case bottom, left, right }
+enum Edge:String, Codable, CaseIterable { case bottom, left, right }
 struct Anchor {
     let edge: Edge
     let icon: CGRect
     let display: NSScreen
+    var appDock = false
 }
 
 struct Card: Identifiable {
@@ -18,6 +19,10 @@ struct Card: Identifiable {
     let current: Bool
     var enabled = true
     var canClose = false
+    var actions = WindowActions()
+    var controlCount: Int {
+        (canClose ? 1:0) + (actions.canMinimize ? 1:0) + (actions.canZoom ? 1:0) + (actions.canPin ? 1:0)
+    }
     // Keep the original pixels together with the live card. AppKit's cached
     // Retina representation can be twice as wide as the actual capture.
     var image: NSImage? { didSet { liveFrame = nil } }
@@ -42,28 +47,42 @@ final class PickerState: ObservableObject {
     @Published var cards: [Card] = []
     @Published var selected: WindowID?
     @Published var hover: WindowID?
-    private var overClose: WindowID?
+    @Published var pinned = Set<WindowID>()
+    var act: (WindowID,WindowAction)->Void = { _,_ in }
+    // Keep the dwell highlight separate from selection. Changing selection
+    // scrolls the picker and would move the file's destination under the pointer.
+    var fileDrag = false
+    @Published var dragTarget: WindowID?
+    @Published var windowFilter: WindowFilter?
+    var beginFiltering: () -> Void = {}
+    var cancelFiltering: () -> Void = {}
+    var highlighted: WindowID? { fileDrag ? dragTarget : (windowFilter == nil ? selected:windowFilter?.chosen) }
+    private var overControls: WindowID?
+    var peekableHover: WindowID? { overControls == nil ? hover:nil }
+    var requestActions: (WindowID)->Void = { _ in }
     var requestPeek: (WindowID?)->Void = { _ in }
 
     func point(at id:WindowID,inside:Bool,close:Bool = false) {
+        guard !fileDrag else { return }
         if close {
-            if inside { overClose = id }
-            else if overClose == id { overClose = nil } else { return }
+            if inside { overControls = id }
+            else if overControls == id { overControls = nil } else { return }
         } else if inside {
             if hover == id { return }
             hover = id
-            if overClose != id { overClose = nil }
+            requestActions(id)
+            if overControls != id { overControls = nil }
         } else {
             guard hover == id else { return }
             hover = nil
-            overClose = nil
+            overControls = nil
         }
-        requestPeek(style != .list && profile.showsPeek && overClose == nil ? hover:nil)
+        requestPeek(style != .list && profile.showsPeek && overControls == nil ? hover:nil)
     }
 
     func clearPointer() {
         hover = nil
-        overClose = nil
+        overControls = nil
         requestPeek(nil)
     }
     var name = ""
@@ -92,9 +111,10 @@ final class PickerState: ObservableObject {
     func announcement(_ item:Card) -> String {
         let n = (cards.firstIndex { $0.id == item.id } ?? 0)+1
         let current = item.current ? tr("Текущее окно","Current window"):""
+        let pin = pinned.contains(item.id) ? tr("Закреплено","Pinned"):""
         let order = tr("\(n) из \(cards.count)","\(n) of \(cards.count)")
         let note = style == .list ? "" : item.previewNote
-        return [name,item.title,item.status,note,current,order].filter { !$0.isEmpty }.joined(separator:", ")
+        return [name,item.title,item.status,note,current,pin,order].filter { !$0.isEmpty }.joined(separator:", ")
     }
 }
 
@@ -122,7 +142,7 @@ struct PickerBody: View {
     @Environment(\.colorSchemeContrast) var contrast
     @ViewState var entered = false
     var p: Palette { Palette(dark:scheme == .dark,accent:model.options.accent) }
-    var moves: Bool { model.options.motion && !still }
+    var moves: Bool { model.options.motion && !still && !model.fileDrag }
     var strong: Bool { contrast == .increased }
     var showArrows: Bool {
         model.cards.count > 1 && (model.cards.count > model.layout.capacity || model.style == .fan)
@@ -145,25 +165,50 @@ struct PickerBody: View {
 
     var windowPicker: some View {
         VStack(spacing:8) {
-            HStack(spacing:8) {
-                if let icon = model.icon {
-                    Image(nsImage:icon).resizable().frame(width:24,height:24)
-                }
-                Text(model.name).font(.system(size:14,weight:.semibold)).lineLimit(1)
-                Spacer(minLength:6)
-                if showArrows { arrow(-1) }
-                Text("\(model.selected == nil ? 0:model.position+1) / \(model.cards.count)")
-                    .font(.system(size:12,weight:.medium).monospacedDigit()).foregroundStyle(strong ? p.text:p.muted)
-                    .fixedSize()
-                if showArrows { arrow(1) }
-            }.padding(.horizontal,6).frame(height:28)
+            if model.fileDrag { dragHeader }
+            else if model.windowFilter != nil { filterHeader }
+            else { windowHeader }
             Group {
-                if model.style == .fan { fan }
+                if model.windowFilter != nil { filteredContent }
+                else if model.style == .fan { fan }
                 else if model.style == .stack { stack }
                 else { content }
             }
             .frame(width:max(1,model.size.width-24),height:max(1,model.size.height-60))
         }
+    }
+
+    private var windowHeader: some View {
+        HStack(spacing:8) {
+            if let icon = model.icon {
+                Image(nsImage:icon).resizable().frame(width:24,height:24)
+            }
+            Text(model.name).font(.system(size:14,weight:.semibold)).lineLimit(1)
+            Spacer(minLength:6)
+            windowFilterButton
+            if showArrows { arrow(-1) }
+            Text("\(model.selected == nil ? 0:model.position+1) / \(model.cards.count)")
+                .font(.system(size:12,weight:.medium).monospacedDigit()).foregroundStyle(strong ? p.text:p.muted)
+                .fixedSize()
+            if showArrows { arrow(1) }
+        }.padding(.horizontal,6).frame(height:28)
+    }
+
+    private var dragHeader: some View {
+        HStack(spacing:6) {
+            if showArrows { arrow(-1).background(DragMarker(target:.step(-1))) }
+            if let icon = model.icon, model.size.width >= 254 {
+                Image(nsImage:icon).resizable().frame(width:24,height:24)
+            }
+            VStack(alignment:.leading,spacing:0) {
+                Text(model.name).font(.system(size:12.5,weight:.semibold))
+                Text(tr("Держите до открытия окна","Hold until the window opens"))
+                    .font(.system(size:11,weight:.medium)).foregroundStyle(p.muted)
+                    .minimumScaleFactor(0.75)
+            }
+            .lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
+            if showArrows { arrow(1).background(DragMarker(target:.step(1))) }
+        }.frame(height:28)
     }
 
     var content: some View {
@@ -192,34 +237,13 @@ struct PickerBody: View {
         ForEach(model.cards) { item in tile(item).id(item.id) }
     }
 
-    func showsClose(_ item:Card) -> Bool {
-        item.canClose && item.enabled && (model.hover == item.id || voiceOver) &&
+    func showsControls(_ item:Card) -> Bool {
+        !model.fileDrag && item.enabled && (model.hover == item.id || voiceOver) && item.controlCount > 0 &&
             (model.style != .stack || model.selected == item.id)
     }
 
-    // Keep the two buttons as siblings. A close press must never select a card.
-    func closeButton(_ item:Card) -> some View {
-        Button {
-            model.close(item.id)
-        } label: {
-            Image(systemName:"xmark")
-                .font(.system(size:10,weight:.bold))
-                .foregroundStyle(Palette.color(0x4C0E0A))
-                .frame(width:19,height:19)
-                .background(Palette.color(0xFF645E),in:Circle())
-                .overlay(Circle().strokeBorder(.black.opacity(strong ? 0.6:0.18)))
-                .shadow(color:.black.opacity(0.26),radius:2,y:1)
-                .frame(width:27,height:27)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tr("Закрыть окно «\(item.title)»","Close window “\(item.title)”"))
-        .onHover { model.point(at:item.id,inside:$0,close:true) }
-        .help(tr("Закрыть окно","Close window"))
-    }
-
     func tile(_ item:Card) -> some View {
-        let picked = model.selected == item.id
+        let picked = model.highlighted == item.id
         let hover = model.hover == item.id
         let shape = RoundedRectangle(cornerRadius:12,style:.continuous)
         return Button {
@@ -261,6 +285,9 @@ struct PickerBody: View {
                     if item.current {
                         Image(systemName:"checkmark.circle.fill").foregroundStyle(p.tint).accessibilityHidden(true)
                     }
+                    if model.pinned.contains(item.id) {
+                        Image(systemName:"pin.fill").foregroundStyle(p.tint).accessibilityHidden(true)
+                    }
                     VStack(alignment:.leading,spacing:2) {
                         Text(item.title).font(.system(size:12.5,weight:.medium))
                             .lineLimit(1).truncationMode(.middle)
@@ -270,7 +297,7 @@ struct PickerBody: View {
                     }
                     Spacer(minLength:0)
                     if picked {
-                        Image(systemName:"arrow.turn.down.left").font(.system(size:11,weight:.semibold))
+                        Image(systemName:model.fileDrag ? "arrow.up.forward.app":"arrow.turn.down.left").font(.system(size:11,weight:.semibold))
                             .foregroundStyle(p.tint).accessibilityHidden(true)
                     }
                 }.padding(.horizontal,3).frame(height:30)
@@ -291,28 +318,42 @@ struct PickerBody: View {
         .accessibilityLabel(model.announcement(item))
         .help(model.profile.showsPeek ? "" : item.title + (item.status.isEmpty ? "" : " · " + item.status))
         .overlay(alignment:.topLeading) {
-            if showsClose(item) { closeButton(item).padding(5) }
+            if showsControls(item) { windowControls(item).padding(5) }
         }
+        .background { if model.fileDrag && item.enabled { DragMarker(target:.card(item.id)) } }
         .onHover { model.point(at:item.id,inside:$0) }
         .onDisappear { model.point(at:item.id,inside:false) }
         .modifier(CardVisibility(id:item.id,changed:model.visibility))
     }
 
     func listRow(_ item:Card) -> some View {
-        let picked = model.selected == item.id
+        let picked = model.highlighted == item.id
+        let controls = showsControls(item)
         return Button {
             model.click(item.id)
         } label: {
             HStack(spacing:8) {
-                Image(systemName:item.current ? "checkmark.circle.fill":"macwindow")
-                    .foregroundStyle(item.current || picked ? p.tint : p.muted)
-                    .frame(width:19)
-                    .opacity(showsClose(item) ? 0:1)
-                    .accessibilityHidden(true)
-                Text(item.title).font(.system(size:13,weight:picked ? .semibold : .regular))
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength:0)
-                if !item.status.isEmpty { Text(item.status).font(.system(size:11)).foregroundStyle(p.muted).lineLimit(1) }
+                if controls {
+                    Color.clear.frame(width:CGFloat(item.controlCount*27)-4,height:19)
+                } else {
+                    let pinned = model.pinned.contains(item.id)
+                    Image(systemName:pinned ? "pin.fill" : item.current ? "checkmark.circle.fill":"macwindow")
+                        .foregroundStyle(pinned || item.current || picked ? p.tint : p.muted)
+                        .frame(width:19).accessibilityHidden(true)
+                }
+                if controls && !item.status.isEmpty {
+                    VStack(alignment:.leading,spacing:0) {
+                        Text(item.title).font(.system(size:12.5,weight:picked ? .semibold : .regular))
+                            .lineLimit(1).truncationMode(.middle)
+                        Text(item.status).font(.system(size:10.5)).foregroundStyle(p.muted).lineLimit(1)
+                    }
+                    Spacer(minLength:0)
+                } else {
+                    Text(item.title).font(.system(size:13,weight:picked ? .semibold : .regular))
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength:0)
+                    if !item.status.isEmpty { Text(item.status).font(.system(size:11)).foregroundStyle(p.muted).lineLimit(1) }
+                }
             }
             .padding(.horizontal,10)
             .frame(height:CGFloat(32+model.profile.size*7))
@@ -328,8 +369,9 @@ struct PickerBody: View {
         .accessibilityLabel(model.announcement(item))
         .help(item.title + (item.status.isEmpty ? "" : " · " + item.status))
         .overlay(alignment:.leading) {
-            if showsClose(item) { closeButton(item).padding(.leading,6) }
+            if controls { windowControls(item).padding(.leading,6) }
         }
+        .background { if model.fileDrag && item.enabled { DragMarker(target:.card(item.id)) } }
         .onHover { model.point(at:item.id,inside:$0) }
         .onDisappear { model.point(at:item.id,inside:false) }
     }
@@ -353,10 +395,30 @@ private final class PickerHost: NSHostingView<PickerBody> {
     override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
 }
 
+// NSView supplies the current clipped geometry even as a lazy stack scrolls.
+// The markers never register for drops or request the contents of the drag.
+private struct DragMarker: NSViewRepresentable {
+    enum Target { case card(WindowID), step(Int) }
+    let target: Target
+
+    final class Region: NSView {
+        var target: Target?
+        override func hitTest(_ point:NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            (window as? PassivePanel)?.dragRegions.add(self)
+        }
+    }
+
+    func makeNSView(context:Context) -> Region { Region() }
+    func updateNSView(_ view:Region,context:Context) { view.target = target }
+}
+
 final class PassivePanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { picker?.windowFilter != nil }
     override var canBecomeMain: Bool { false }
     weak var picker: PickerState?
+    fileprivate lazy var dragRegions = NSHashTable<DragMarker.Region>.weakObjects()
     private var movement: CGFloat = 0
     private var lastStep = -1.0
     override func sendEvent(_ event: NSEvent) {
@@ -405,13 +467,50 @@ final class PickerPanel {
             self.peek.schedule(id,in:self)
         }
         thumbnails.onUnavailable = { [weak self] id in
-            guard let self, self.model.hover == id else { return }
-            self.peek.invalidate(id)
+            self?.peek.invalidate(id)
         }
         thumbnails.onReady = { [weak self] id in
             guard let self else { return }
+            if self.model.hover == id { self.model.requestActions(id) }
             self.peek.imageReady(id,in:self)
         }
+    }
+
+    private func dragHit(at point:CGPoint) -> DragMarker.Target? {
+        guard model.fileDrag, shown, panel.frame.contains(point) else { return nil }
+        let location = panel.convertPoint(fromScreen:point)
+        for region in panel.dragRegions.allObjects where region.window === panel && !region.isHiddenOrHasHiddenAncestor {
+            let local = region.convert(location,from:nil)
+            guard region.visibleRect.contains(local), let target = region.target else { continue }
+            switch target {
+            case .card(let id):
+                let viewport = CGRect(x:12,y:12,width:model.size.width-24,height:model.size.height-60)
+                guard viewport.contains(location), model.cards.contains(where:{ $0.id == id && $0.enabled }) else { continue }
+                let radius:CGFloat = model.style == .list ? 10:12
+                if RoundedRectangle(cornerRadius:radius,style:.continuous).path(in:region.bounds).contains(local) { return target }
+            case .step:
+                if Circle().path(in:region.bounds).contains(local) { return target }
+            }
+        }
+        return nil
+    }
+
+    func dragCard(at point:CGPoint) -> WindowID? {
+        guard case .card(let id) = dragHit(at:point) else { return nil }
+        return id
+    }
+
+    func dragStep(at point:CGPoint) -> Int? {
+        guard case .step(let delta) = dragHit(at:point) else { return nil }
+        return delta
+    }
+
+    private func profile(_ options:Options,for candidates:[Candidate],anchor:Anchor?) -> Profile {
+        var profile = options.profile(anchor == nil ? .keyboard:.dock,
+            for:candidates.first?.app.bundleIdentifier ?? "",count:candidates.count)
+        // A file must be able to reach each destination without overlapping tiles.
+        if model.fileDrag && (profile.style == .fan || profile.style == .stack) { profile.style = .grid }
+        return profile
     }
 
     // Build the model and start only the first visible requests. No panel or
@@ -419,7 +518,7 @@ final class PickerPanel {
     func prepare(_ candidates:[Candidate], selection:WindowID?, options:Options, anchor:Anchor?) {
         guard let app = candidates.first?.app,
              let screen = anchor?.display ?? candidates.first(where:\.selected)?.bounds.flatMap(Displays.display(for:)) ?? Displays.pointer else { return }
-        let profile = anchor == nil ? options.keyboard : options.dock
+        let profile = profile(options,for:candidates,anchor:anchor)
         model.options = options
         model.name = app.localizedName ?? "StageLeft"
         model.icon = app.icon
@@ -437,11 +536,13 @@ final class PickerPanel {
         model.selected = selection
         let counts = Dictionary(grouping:candidates,by:\.title).mapValues(\.count)
         var used = [String:Int]()
-        model.cards = candidates.map { entry in
+        model.cards = candidates.enumerated().map { index,entry in
             used[entry.title,default:0] += 1
-            let title = counts[entry.title,default:1] > 1 ? "\(entry.title)  ·  \(used[entry.title]!)" : entry.title
-            return Card(id:entry.id,title:title,status:entry.status,current:entry.selected,enabled:entry.selectable,
-                canClose:entry.closeButton != nil,
+            let concealed = model.options.privacy(for:entry.app.bundleIdentifier ?? "") == .private
+            let title = concealed ? "\(entry.app.localizedName ?? model.name)  ·  \(index+1)" :
+                counts[entry.title,default:1] > 1 ? "\(entry.title)  ·  \(used[entry.title]!)" : entry.title
+            return Card(id:entry.id,title:title,status:concealed ? "" : entry.status,current:entry.selected,enabled:entry.selectable,
+                canClose:entry.closeButton != nil,actions:entry.actions,
                 loading:entry.selectable && model.style != .list)
         }
         thumbnails.begin(candidates,model:model)
@@ -451,7 +552,7 @@ final class PickerPanel {
         guard let screen = anchor?.display ?? candidates.first(where:\.selected)?.bounds.flatMap(Displays.display(for:)) ?? Displays.pointer else { return }
         let area = PickerLayout.area(in:screen.visibleFrame,icon:anchor?.icon,edge:anchor?.edge)
         guard area.width > 90, area.height > 96 else { return }
-        let profile = anchor == nil ? options.keyboard : options.dock
+        let profile = profile(options,for:candidates,anchor:anchor)
         let images = profile.style != .list && CGPreflightScreenCaptureAccess()
         let layout = PickerLayout(profile:profile,count:candidates.count,available:area.size,
             edge:anchor?.edge,images:images)
@@ -475,12 +576,30 @@ final class PickerPanel {
         show(rect)
     }
 
-    func show(_ rect:CGRect) {
+    // Let the first capture requests leave the main queue before doing
+    // layout. Keep the panel ordered out until the reveal and access checks.
+    func prepareApplicationView() {
+        let revision = thumbnails.revision
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.020) { [weak self] in
+            guard let self,!self.shown,self.thumbnails.revision == revision,
+                  self.model.applications != nil else { return }
+            self.prepareContent()
+            self.panel.setContentSize(self.model.size)
+            self.panel.contentView?.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private func prepareContent() {
+        guard !(panel.contentView is PickerHost) else { return }
         let theme = model.options.theme
         panel.appearance = theme == .system ? nil : NSAppearance(named:theme == .dark ? .darkAqua:.aqua)
         let host = PickerHost(rootView:PickerBody(model:model))
         host.sizingOptions = []
         panel.contentView = host
+    }
+
+    func show(_ rect:CGRect) {
+        prepareContent()
         panel.setFrame(rect,display:true)
         panel.orderFrontRegardless()
         announce()
@@ -507,6 +626,13 @@ final class PickerPanel {
     }
 
     func hide() {
+        peek.hide()
+        model.windowFilter = nil
+        if model.fileDrag {
+            model.fileDrag = false
+            model.dragTarget = nil
+            panel.dragRegions.removeAllObjects()
+        }
         model.clearPointer()
         announcement?.cancel()
         announcement = nil

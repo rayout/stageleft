@@ -1,0 +1,407 @@
+import AppKit
+
+// One nonactivating surface per selected screen. Keep it open across the
+// pointer's diagonal path to a picker. Hidden shelves have no polling timer.
+final class AppDockHost {
+    let screen:NSScreen
+    let window = AppDockWindow()
+    private(set) var strip:AppDockStrip
+    weak var dock:AppDock?
+    private var closeWork:DispatchWorkItem?
+    private var revealWork:DispatchWorkItem?
+    private var hintWork:DispatchWorkItem?
+    private let hint = AppDockWindow()
+    private var hides = false
+    var menuOpen = false
+    let groupPanel = AppDockGroupPanel()
+    var engaged:Bool { strip.pressed || strip.mergeTarget != nil || menuOpen || groupPanel.isShown }
+    var layout:AppDockLayout { strip.layoutInfo }
+
+    init(_ screen:NSScreen,dock:AppDock,layout:AppDockLayout,style:Options,icons:[String:AppDockIcon],
+         groups:[UUID:AppDockIcon] = [:]) {
+        self.screen = screen
+        self.dock = dock
+        strip = AppDockStrip(layout:layout,style:style,icons:icons,groups:groups)
+        hint.ignoresMouseEvents = true
+        hint.level = NSWindow.Level(rawValue:NSWindow.Level.statusBar.rawValue+1)
+        install()
+    }
+
+    private func install() {
+        let style = strip.style
+        window.appearance = style.theme == .system ? nil:NSAppearance(named:style.theme == .dark ? .darkAqua:.aqua)
+        window.contentView = strip
+        window.setFrame(layout.frame,display:true)
+        strip.activate = { [weak self] item,gesture in
+            guard let self else { return }
+            self.dock?.activate(item,on:self,gesture:gesture)
+        }
+        strip.menuFor = { [weak self] item,view in
+            guard let self else { return }
+            self.dismissHint()
+            self.menuOpen = true
+            self.dock?.menu(item,on:self,from:view)
+            self.menuOpen = false
+            self.dock?.resume()
+        }
+        strip.hover = { [weak self] item in self?.hover(item) }
+        strip.move = { [weak self] item,point,finished,combine in
+            guard let self,let id = item.identifier else { return }
+            self.dismissHint()
+            self.dock?.move(id,point:point,finished:finished,on:self,combine:combine)
+        }
+        strip.released = { [weak self] in self?.dock?.resume() }
+        strip.pinDrop = { [weak self] item,ids in self?.dock?.pinDropped(ids,on:item) ?? false }
+    }
+
+    func update(_ next:AppDockLayout,style:Options,icons:[String:AppDockIcon],groups:[UUID:AppDockIcon] = [:]) {
+        if layout.frame != next.frame || layout.edge != next.edge || layout.separators != next.separators ||
+            layout.cells.map(\.item) != next.cells.map(\.item) || layout.overflow != next.overflow ||
+            layout.launcherName != next.launcherName || layout.scrollEnabled != next.scrollEnabled || layout.style != next.style ||
+            strip.style != style || strip.language != InterfaceLanguage.current {
+            dismissHint()
+            closeWork?.cancel()
+            closeWork = nil
+            revealWork?.cancel()
+            revealWork = nil
+            strip = AppDockStrip(layout:next,style:style,icons:icons,groups:groups)
+            install()
+        } else {
+            for (id,icon) in icons { strip.tiles[.app(id)]?.update(icon) }
+            for (key,icon) in groups { strip.tiles[.group(key)]?.update(icon) }
+        }
+    }
+
+    func setVisibility(_ mode:AppDockOptions.Visibility,active:AppDockActivity) {
+        let overlap = active.obscures(layout.frame,on:screen.frame,primaryTop:NSScreen.screens.first?.frame.maxY ?? 0)
+        hides = mode == .edge || (overlap && (mode == .smart || active.fullScreen))
+        if !hides {
+            closeWork?.cancel()
+            closeWork = nil
+            revealWork?.cancel()
+            revealWork = nil
+            if !window.isVisible { window.orderFrontRegardless() }
+        }
+        track(NSEvent.mouseLocation)
+    }
+
+    func track(_ point:CGPoint) {
+        guard hides else { return }
+        let zone = layout.revealZone(in:screen.visibleFrame)
+        if !window.isVisible {
+            if !zone.contains(point) {
+                revealWork?.cancel()
+                revealWork = nil
+            } else if revealWork == nil {
+                let show = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.revealWork = nil
+                    guard self.hides,zone.contains(NSEvent.mouseLocation),self.dock?.enabled == true else { return }
+                    let fade = self.strip.motion && !self.window.ignoresMouseEvents
+                    if fade { self.window.alphaValue = 0.38 }
+                    self.window.orderFrontRegardless()
+                    if fade {
+                        NSAnimationContext.runAnimationGroup { context in
+                            context.duration = 0.115
+                            context.timingFunction = CAMediaTimingFunction(name:.easeOut)
+                            self.window.animator().alphaValue = 1
+                        }
+                    }
+                }
+                revealWork = show
+                DispatchQueue.main.asyncAfter(deadline:.now()+layout.style.reveal,execute:show)
+            }
+            return
+        }
+        if engaged || layout.keepsOpen(point,in:screen.visibleFrame) ||
+            dock?.engine?.usingAppDock(on:screen) == true {
+            closeWork?.cancel()
+            closeWork = nil
+        } else if closeWork == nil {
+            let close = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.closeWork = nil
+                guard self.hides, !self.engaged,self.dock?.engine?.usingAppDock(on:self.screen) != true,
+                      !self.layout.keepsOpen(NSEvent.mouseLocation,in:self.screen.visibleFrame) else { return }
+                self.dismissHint()
+                self.strip.resetHover()
+                self.window.orderOut(nil)
+            }
+            closeWork = close
+            DispatchQueue.main.asyncAfter(deadline:.now()+layout.style.hide,execute:close)
+        }
+    }
+
+    func dismissHint() {
+        hintWork?.cancel()
+        hintWork = nil
+        if hint.isVisible { hint.orderOut(nil) }
+    }
+
+    private func hover(_ item:AppDockItem?) {
+        dismissHint()
+        guard let item,let tile = strip.tiles[item] else { return }
+        let work = DispatchWorkItem { [weak self,weak tile] in
+            guard let self,let tile,self.window.isVisible,self.layout.item(at:NSEvent.mouseLocation) == item,
+                  !self.engaged,NSEvent.pressedMouseButtons == 0,self.dock?.engine?.picker.shown == false,
+                  let anchor = self.layout.rect(for:item) else { return }
+            let label = NSTextField(labelWithString:tile.icon.name)
+            label.font = .systemFont(ofSize:13,weight:.medium)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.textColor = self.strip.dark ? .white:Brand.color(0x171820)
+            label.sizeToFit()
+            let size = CGSize(width:min(300,label.frame.width+22),height:30)
+            let view = NSView(frame:CGRect(origin:.zero,size:size))
+            view.wantsLayer = true
+            view.layer?.cornerRadius = 11
+            view.layer?.backgroundColor = Brand.color(self.strip.dark ? 0x191A22:0xFAFAFD).withAlphaComponent(0.97).cgColor
+            view.layer?.borderWidth = 0.75
+            view.layer?.borderColor = (self.strip.dark ? NSColor.white:.black).withAlphaComponent(0.16).cgColor
+            label.frame = CGRect(x:11,y:(size.height-label.frame.height)/2,width:size.width-22,height:label.frame.height)
+            view.addSubview(label)
+            var rect = CGRect(x:anchor.midX-size.width/2,y:anchor.midY-size.height/2,width:size.width,height:size.height)
+            switch self.layout.edge {
+            case .left: rect.origin.x = self.layout.frame.maxX+8
+            case .right: rect.origin.x = self.layout.frame.minX-size.width-8
+            case .bottom: rect.origin.y = self.layout.frame.maxY+8
+            }
+            let area = self.screen.visibleFrame
+            rect.origin.x = max(area.minX,min(area.maxX-size.width,rect.minX)).rounded()
+            rect.origin.y = max(area.minY,min(area.maxY-size.height,rect.minY)).rounded()
+            self.hint.contentView = view
+            self.hint.setFrame(rect,display:true)
+            self.hint.orderFrontRegardless()
+        }
+        hintWork = work
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.34,execute:work)
+    }
+
+    func anchor(_ item:AppDockItem) -> Anchor? {
+        guard window.isVisible,let box = layout.rect(for:item) else { return nil }
+        return Anchor(edge:layout.edge,icon:box,display:screen,appDock:true)
+    }
+
+    func stop() {
+        closeWork?.cancel()
+        revealWork?.cancel()
+        groupPanel.close()
+        strip.resetHover()
+        dismissHint()
+        window.orderOut(nil)
+    }
+}
+
+final class AppDock {
+    weak var engine:Switcher?
+    var applications:()->[NSRunningApplication] = { NSWorkspace.shared.runningApplications }
+    var openSettings:()->Void = {}
+    var editGroups:(UUID?)->Void = { _ in }
+    var openGridItem:(URL)->Bool = { NSWorkspace.shared.open($0) }
+    private var launchers = AppDockLaunchers(apsio:nil,system:nil)
+    private var gridApplication:String?
+    private(set) var hosts = [AppDockHost]()
+    private let queue = DispatchQueue(label:"local.stageleft.appdock.activity",qos:.utility)
+    private var watches = [pid_t:AppDockWatch]()
+    private(set) var running = [String:NSRunningApplication]()
+    private var order = [String]()
+    private var installed = [String:URL]()
+    private(set) var icons = [String:AppDockIcon]()
+    private(set) var groupIcons = [UUID:AppDockIcon]()
+    private var pinnedImages = [String:NSImage]()
+    private var redraw:DispatchWorkItem?
+    private var deferred = false
+    private var active:AppDockActivity = .init()
+    private var members = [String:[NSRunningApplication]]()
+    var enabled:Bool { engine?.isRunning == true && engine?.prefs.appDock.enabled == true }
+
+    func configure(_ switcher:Switcher) {
+        engine = switcher
+        guard enabled else { stop();return }
+        if switcher.usingAppDock() { switcher.cancel() }
+        for host in hosts { host.groupPanel.close() }
+        resolveLauncher()
+        resolvePins(switcher.prefs.appDock.pinned)
+        refresh()
+    }
+
+    // During a slider drag the list of apps and AX observers is unchanged.
+    // Restrict work to the part of the Dock that the user actually edited.
+    func settingsChanged(from old:AppDockOptions) {
+        guard enabled,let engine else { return }
+        let current = engine.prefs.appDock
+        if engine.usingAppDock() { engine.cancel() }
+        for host in hosts { host.groupPanel.close() }
+        if old.launcher != current.launcher { resolveLauncher() }
+        if Set(old.pinned) != Set(current.pinned) { resolvePins(current.pinned) }
+        if old.hidden != current.hidden { refresh() }
+        else { layout() }
+    }
+
+    private func resolvePins(_ pins:[String]) {
+        installed = Dictionary(uniqueKeysWithValues:pins.compactMap { id in
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier:id).map { (id,$0) }
+        })
+        pinnedImages = pinnedImages.filter { installed[$0.key] != nil }
+    }
+
+    private func resolveLauncher() {
+        guard let mode = engine?.prefs.appDock.launcher else { return }
+        launchers = AppDockLaunchers.installed()
+        let target = launchers.targets(mode).first
+        gridApplication = target.flatMap { $0.pathExtension == "app" ? Bundle(url:$0)?.bundleIdentifier:nil }
+    }
+
+    func stop() {
+        redraw?.cancel()
+        redraw = nil
+        deferred = false
+        for host in hosts { host.stop() }
+        hosts.removeAll()
+        for watch in watches.values { watch.stop() }
+        watches.removeAll()
+        running.removeAll()
+        order.removeAll()
+        members.removeAll()
+        icons.removeAll()
+        groupIcons.removeAll()
+        pinnedImages.removeAll()
+        installed.removeAll()
+    }
+
+    func refresh() {
+        guard enabled,let engine else { return }
+        let config = engine.prefs.appDock
+        let apps = applications().filter { app in
+            guard app.activationPolicy == .regular,!app.isTerminated,app.processIdentifier != getpid(),
+                  let id = app.bundleIdentifier,!config.hidden.contains(id),id != "com.apple.dock" else { return false }
+            return true
+        }
+        members = Dictionary(grouping:apps,by:{ $0.bundleIdentifier ?? "" })
+        members.removeValue(forKey:"")
+        let old = running
+        running = members.compactMapValues { group in
+            group.first(where:\.isActive) ?? group.first
+        }
+        let ids = Set(running.keys)
+        order.removeAll { !ids.contains($0) }
+        let existing = Set(order)
+        order += AppDockOptions.identifiers(apps.compactMap(\.bundleIdentifier)).filter { !existing.contains($0) }
+        let eligible = apps.filter {
+            guard let id = $0.bundleIdentifier else { return false }
+            return engine.prefs.value.allowsDockClick(id) && Access.allowed(id)
+        }
+        let pids = Set(eligible.map(\.processIdentifier))
+        for (pid,watch) in watches where !pids.contains(pid) || watch.owner.isTerminated {
+            watch.stop()
+            watches[pid] = nil
+        }
+        for app in eligible {
+            let pid = app.processIdentifier
+            if let watch = watches[pid],watch.owner == app {
+                if app.isActive { watch.refresh() }
+            } else {
+                let watch = AppDockWatch(app,queue:queue)
+                watch.changed = { [weak self] in self?.scheduleLayout() }
+                watches[pid] = watch
+                watch.start()
+            }
+        }
+        if let app = engine.currentAppDockOwner,let id = app.bundleIdentifier,
+           running[id] != app || old[id] != app { engine.cancel() }
+        layout()
+    }
+
+    private func scheduleLayout() {
+        guard redraw == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.redraw = nil
+            self?.layout()
+        }
+        redraw = work
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.045,execute:work)
+    }
+
+    func resume() {
+        if deferred { scheduleLayout() }
+        track(NSEvent.mouseLocation)
+    }
+
+    private func layout() {
+        guard enabled,let engine else { return }
+        guard !hosts.contains(where:\.engaged),!engine.usingAppDock() else { deferred = true;return }
+        deferred = false
+        let config = engine.prefs.appDock
+        var counts = [String:Int]()
+        for (id,group) in members {
+            let values = group.compactMap { watches[$0.processIdentifier]?.activity.count }
+            if values.count == group.count { counts[id] = values.reduce(0,+) }
+        }
+        // A system Dock import may contain the launcher as a normal pin.
+        // Keep the pin in preferences, but render its button only once.
+        let ids = config.items(running:order,installed:Set(installed.keys),counts:counts).filter { $0 != gridApplication }
+        var next = [String:AppDockIcon]()
+        let activeApp = NSWorkspace.shared.frontmostApplication
+        active = activeApp.flatMap { watches[$0.processIdentifier]?.activity } ?? AppDockActivity()
+        let favorites = Set(config.individualPins)
+        for id in ids {
+            let app = running[id]
+            let url = app?.bundleURL ?? installed[id]
+            let icon = icons[id]?.image ?? app?.icon ?? url.map { NSWorkspace.shared.icon(forFile:$0.path) } ?? Brand.icon
+            let name = app?.localizedName ?? url?.deletingPathExtension().lastPathComponent ?? id
+            next[id] = AppDockIcon(name:name,image:icon,running:app != nil,
+                active:app?.isActive == true,hidden:app?.isHidden == true,count:counts[id],
+                pinned:favorites.contains(id))
+        }
+        icons = next
+        var groups = [UUID:AppDockIcon]()
+        for group in config.groups {
+            let appItems = group.apps.map { id -> AppDockMember in
+                let app = running[id]
+                let url = app?.bundleURL ?? installed[id]
+                let name = next[id]?.name ?? app?.localizedName ?? url?.deletingPathExtension().lastPathComponent ?? id
+                let icon = next[id]?.image ?? pinnedImages[id] ?? app?.icon ?? url.map { NSWorkspace.shared.icon(forFile:$0.path) }
+                if let icon { pinnedImages[id] = icon }
+                return AppDockMember(id:id,name:name,image:icon ?? NSImage(named:NSImage.applicationIconName) ?? Brand.icon,
+                                     available:url != nil,running:app != nil,active:app?.isActive == true)
+            }
+            let names = Dictionary(uniqueKeysWithValues:appItems.map { ($0.id,$0.name) })
+            groups[group.id] = AppDockIcon(name:group.title(names:names),image:Brand.icon,pinned:true,members:appItems)
+        }
+        groupIcons = groups
+        let screens = NSScreen.screens.prefix(config.allDisplays ? Int.max:1)
+        guard !screens.isEmpty else { return }
+        if hosts.map(\.screen) != Array(screens) {
+            for host in hosts { host.stop() }
+            hosts.removeAll()
+        }
+        for (index,screen) in screens.enumerated() {
+            let geometry = AppDockLayout(config,ids:ids,active:activeApp?.bundleIdentifier,
+                                         area:screen.visibleFrame,launcherName:launchers.name(config.launcher))
+            let style = engine.prefs.value
+            if index >= hosts.count {
+                hosts.append(AppDockHost(screen,dock:self,layout:geometry,style:style,icons:icons,groups:groups))
+            } else { hosts[index].update(geometry,style:style,icons:icons,groups:groups) }
+            hosts[index].setVisibility(config.visibility,active:active)
+        }
+    }
+
+    func track(_ point:CGPoint) {
+        for host in hosts { host.track(point) }
+    }
+
+    func dismissHints() {
+        for host in hosts { host.dismissHint() }
+    }
+
+    func contains(_ point:CGPoint) -> Bool {
+        hosts.contains { $0.window.isVisible && $0.layout.frame.contains(point) }
+    }
+
+    func hit(_ point:CGPoint) -> (NSRunningApplication,Anchor)? {
+        for host in hosts where host.window.isVisible && !host.engaged {
+            if let item = host.layout.item(at:point),let id = item.identifier,let owner = running[id],
+               !owner.isTerminated,let anchor = host.anchor(item) { return (owner,anchor) }
+        }
+        return nil
+    }
+}

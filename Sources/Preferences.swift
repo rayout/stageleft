@@ -54,9 +54,19 @@ struct AppNotice: CustomStringConvertible {
 final class Preferences: ObservableObject {
     static let key = "StageLeft.preferences.1"
     static let languageKey = "interfaceLanguage"
+    static let dockKey = "StageLeft.appDock.1"
     let defaults: UserDefaults
     var changed: (() -> Void)?
     var languageChanged: (() -> Void)?
+    var dockChanged: ((AppDockOptions) -> Void)?
+    // Ordering a shortcut must not reset the keyboard filter or preview cache.
+    @Published var appDock: AppDockOptions {
+        didSet {
+            guard oldValue != appDock else { return }
+            if let data = try? JSONEncoder().encode(appDock) { defaults.set(data,forKey:Self.dockKey) }
+            dockChanged?(oldValue)
+        }
+    }
     // Keep language independent of the window switcher's options. Switching
     // languages must not restart event monitors or clear cached previews.
     @Published var language: InterfaceLanguage {
@@ -78,6 +88,11 @@ final class Preferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        var bar = defaults.data(forKey:Self.dockKey).flatMap {
+            try? JSONDecoder().decode(AppDockOptions.self,from:$0)
+        } ?? AppDockOptions()
+        bar.normalize()
+        appDock = bar
         language = InterfaceLanguage(rawValue:defaults.string(forKey:Self.languageKey) ?? "") ?? .system
         var stored = defaults.data(forKey:Self.key).flatMap { try? JSONDecoder().decode(Options.self,from:$0) } ?? Options()
         stored.normalize()
@@ -123,6 +138,7 @@ extension Presentation {
         case .fan: return tr("Веер","Fan")
         case .stack: return tr("Стопка","Stack")
         case .list: return tr("Список","List")
+        case .auto: return tr("Авто","Auto")
         }
     }
 }

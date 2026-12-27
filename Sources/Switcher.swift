@@ -6,7 +6,9 @@ final class Switcher {
     let catalog = Catalog()
     lazy var activation = Activation(catalog:catalog)
     let keyboard = Keyboard()
-    let dock = DockWatcher()
+    let dock:DockWatcher
+    let appDock = AppDock()
+    private var dockCycle = AppDockCycle()
     private var escapeMonitor: Any?
     let observer = FocusObserver()
     var paused = false
@@ -21,6 +23,8 @@ final class Switcher {
     private var focusRevision = 0
     private var permissionCheck: Timer?
     private var closeRequest: DispatchWorkItem?
+    private var actionRequests = [WindowID:DispatchWorkItem]()
+    private var pins = WindowPins()
     private var version = 0
     private var session: Selection<WindowID>?
     private var history = ApplicationHistory()
@@ -38,22 +42,32 @@ final class Switcher {
     private var started = 0.0
     private var returnAction: (() -> Void)?
 
-    init(_ prefs: Preferences) {
+    init(_ prefs: Preferences,dock:DockWatcher = DockWatcher()) {
+        self.dock = dock
         self.prefs = prefs
         keyboard.accept = { [weak self] in
-            guard let self, self.isRunning, let app = self.front, app.isActive, let bundle = app.bundleIdentifier,
+            guard let self, self.isRunning, self.picker.model.windowFilter == nil,
+                  let app = self.front, app.isActive, let bundle = app.bundleIdentifier,
                   self.prefs.value.allows(.keyboard,bundle) else { return false }
             return self.eligible || self.activation.canReturn(to:bundle)
         }
         keyboard.acceptApps = { [weak self] in
-            guard let self, self.isRunning, self.prefs.value.switchesApps,
+            guard let self, self.isRunning, self.picker.model.windowFilter == nil, self.prefs.value.switchesApps,
                   let app = self.front, app.isActive, let bundle = app.bundleIdentifier else { return false }
             return self.history.accepts(bundle)
         }
         keyboard.send = { [weak self] in self?.receive($0) }
         keyboard.failed = { [weak self] in self?.notice(AppNotice("Перехват отключён системой","Keyboard filter disabled")) }
         picker.model.click = { [weak self] id in self?.choose(id) }
+        picker.model.beginFiltering = { [weak self] in
+            self?.keyboard.resetSelection()
+            self?.dock.suppress()
+            self?.picker.peek.hide()
+        }
+        picker.model.cancelFiltering = { [weak self] in self?.cancel() }
         picker.model.close = { [weak self] id in self?.close(id) }
+        picker.model.requestActions = { [weak self] id in self?.prepareActions(id) }
+        picker.model.act = { [weak self] id,action in self?.perform(action,for:id) }
         picker.model.advance = { [weak self] delta in
             if self?.applications != nil { self?.navigateApplications(.window(delta)) }
             else { self?.move(delta) }
@@ -65,8 +79,19 @@ final class Switcher {
         observer.onChange = { [weak self] in self?.focusEvent($0) }
     }
 
-    var keyboardBusy: Bool { source == .keyboard }
+    var keyboardBusy: Bool { source == .keyboard || picker.model.windowFilter != nil }
     var dockBusy: Bool { source == .dock }
+    func usingAppDock(on display:NSScreen? = nil) -> Bool {
+        guard dockBusy,let anchor,anchor.appDock else { return false }
+        return display == nil || display == anchor.display
+    }
+    var currentAppDockOwner:NSRunningApplication? { usingAppDock() ? sessionOwner:nil }
+    private func allowsAction(_ source:Invocation,_ bundle:String) -> Bool {
+        usingAppDock() ? appDock.enabled && prefs.value.allowsDockClick(bundle) : prefs.value.allows(source,bundle)
+    }
+    private var dockHasAccess:Bool {
+        usingAppDock() ? appDock.enabled:Access.allowed("com.apple.dock")
+    }
     var isRunning: Bool { prefs.value.onboarded && !paused && !suspended && !locked }
 
     func start() {
@@ -88,18 +113,20 @@ final class Switcher {
         }
         watch(NSWorkspace.didDeactivateApplicationNotification) { me,n in
             if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
-                me.picker.thumbnails.memory.leave(app.processIdentifier)
+                me.picker.thumbnails.memory.deactivate(app.processIdentifier)
             }
         }
         watch(NSWorkspace.didTerminateApplicationNotification) { me,n in
             guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             me.catalog.forget(app.processIdentifier)
+            me.pins.forget(app.processIdentifier)
             me.picker.thumbnails.sources.forget(app.processIdentifier)
             me.picker.thumbnails.memory.forget(app.processIdentifier)
             if app == me.sessionOwner || me.applications.flatMap({ me.history.apps[$0.app] }) == app {
                 me.cancel()
             }
             me.refreshHistory()
+            me.appDock.refresh()
             if let id = app.bundleIdentifier, me.applications != nil, me.history.apps[id] == nil {
                 if me.applications?.app == id { me.cancel() }
                 else {
@@ -108,15 +135,19 @@ final class Switcher {
                 }
             }
             if app.bundleIdentifier == "com.apple.dock" {
-                if me.dockBusy { me.cancel() }
-                me.dock.stop()
+                if me.dockBusy && !me.usingAppDock() { me.cancel() }
+                if !me.appDock.enabled { me.dock.stop() }
             }
         }
         watch(NSWorkspace.didLaunchApplicationNotification) { me,n in
             me.refreshHistory()
+            me.appDock.refresh()
             if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                 app.bundleIdentifier == "com.apple.dock", me.isRunning, me.prefs.value.dock.enabled,
                 Access.allowed("com.apple.dock") { me.dock.start(me) }
+        }
+        for name in [NSWorkspace.didHideApplicationNotification,NSWorkspace.didUnhideApplicationNotification] {
+            watch(name) { me,_ in me.appDock.refresh() }
         }
         watch(NSWorkspace.activeSpaceDidChangeNotification) { me,_ in
             if me.activation.busy { me.activation.movedToSpace() }
@@ -135,6 +166,11 @@ final class Switcher {
         NotificationCenter.default.addObserver(self,selector:#selector(screenChanged),
             name:NSApplication.didChangeScreenParametersNotification,object:nil)
         prefs.changed = { [weak self] in self?.configure() }
+        prefs.dockChanged = { [weak self] prior in
+            guard let self else { return }
+            if self.appDock.hosts.isEmpty == self.appDock.enabled { self.configure() }
+            else { self.appDock.settingsChanged(from:prior) }
+        }
         configure()
     }
 
@@ -143,6 +179,7 @@ final class Switcher {
     @objc private func screenChanged() {
         cancel()
         picker.thumbnails.sources.reset()
+        appDock.refresh()
     }
 
     func stop() {
@@ -160,8 +197,11 @@ final class Switcher {
         cancel()
         activation.cancel()
         let settings = prefs.value
+        if !isRunning || !AXIsProcessTrusted() { pins = WindowPins() }
+        else { pins.restrict(to:settings) }
         picker.thumbnails.memory.configure(settings:settings,running:isRunning)
-        let dockEnabled = isRunning && settings.dock.enabled && Access.allowed("com.apple.dock")
+        appDock.configure(self)
+        let dockEnabled = isRunning && (appDock.enabled || (settings.dock.enabled && Access.allowed("com.apple.dock")))
         if dockEnabled {
             dock.start(self)
         } else { dock.stop() }
@@ -175,7 +215,7 @@ final class Switcher {
             }
         } else { keyboard.stop() }
         picker.thumbnails.sources.reset()
-        if isRunning && (keyboard.enabled || (settings.dock.enabled && Access.allowed("com.apple.dock"))) {
+        if isRunning && (keyboard.enabled || dockEnabled) {
             let mask: NSEvent.EventTypeMask = [.leftMouseDown,.rightMouseDown,.otherMouseDown]
             clickWatch = NSEvent.addGlobalMonitorForEvents(matching:mask) { [weak self] _ in
                 self?.activation.cancel()
@@ -198,11 +238,13 @@ final class Switcher {
         focusRevision &+= 1
         let app = NSWorkspace.shared.frontmostApplication
         front = app
+        appDock.refresh()
         refreshHistory()
         picker.thumbnails.memory.focus(isRunning ? app : nil)
         guard isRunning, let app, app.processIdentifier != getpid(), let bundle = app.bundleIdentifier,
             app.activationPolicy == .regular, Access.allowed(bundle) else { observer.stop();return }
         if (prefs.value.allows(.keyboard,bundle) && keyboard.enabled) ||
+           (appDock.enabled && prefs.value.allowsDockClick(bundle)) ||
            (prefs.value.allows(.dock,bundle) && Access.allowed("com.apple.dock")) {
             if observer.pid != app.processIdentifier {
                 observer.attach(app)
@@ -234,6 +276,8 @@ final class Switcher {
     }
 
     func cancel(keepingFilter:Bool = false) {
+        let wasAppDock = usingAppDock()
+        stopActions()
         permissionCheck?.invalidate()
         permissionCheck = nil
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor); self.escapeMonitor = nil }
@@ -250,15 +294,21 @@ final class Switcher {
         anchor = nil
         origin = nil
         entries.removeAll()
+        if !picker.model.pinned.isEmpty { picker.model.pinned = [] }
         steps.removeAll()
         arrows.removeAll()
         released = false
         reveal = false
         returnAction = nil
-        if picker.shown || !picker.model.cards.isEmpty || picker.model.applications != nil { picker.hide() }
+        if picker.shown || picker.model.fileDrag || !picker.model.cards.isEmpty || picker.model.applications != nil { picker.hide() }
+        if wasAppDock { appDock.resume() }
     }
 
     private func receive(_ command:KeyCommand) {
+        if picker.model.windowFilter != nil {
+            if case .cancel = command { cancel() }
+            return
+        }
         switch command {
         case .application(let delta):
             if applications == nil || released { beginApplications(delta) }
@@ -303,24 +353,79 @@ final class Switcher {
         }
     }
 
-    func hover(_ app:NSRunningApplication, at anchor:Anchor,preparing:Bool = false) {
+    func clickAppDock(_ app:NSRunningApplication,at anchor:Anchor,gesture:AppDockGesture) {
+        guard appDock.enabled,let id = app.bundleIdentifier,!app.isTerminated else { return }
+        activation.cancel()
+        let action = gesture.scrolling ? AppDockOptions.Click.cycle:prefs.appDock.click(for:id)
+        guard prefs.value.allowsDockClick(id),Access.allowed(id) else {
+            if gesture == .click { appDock.launch(id) }
+            return
+        }
+        let previous = NSWorkspace.shared.frontmostApplication
+        let style = action == .cycle && gesture != .choose ? Presentation.list:prefs.value.profile(.dock,for:id).style
+        scan(app,style:style) { me,snapshot,allowed in
+            guard me.appDock.enabled,me.appDock.running[id] == app,!app.isTerminated,
+                  NSWorkspace.shared.frontmostApplication == previous,
+                  me.appDock.hosts.contains(where:{ $0.screen == anchor.display }) else { return }
+            let rows = snapshot.windows.filter(\.selectable)
+            guard allowed,!rows.isEmpty else {
+                if gesture == .click { me.appDock.launch(id) }
+                return
+            }
+            if gesture.scrolling && rows.count < 2 { return }
+            let current = rows.first { $0.id == snapshot.current }
+            if gesture == .choose || (rows.count > 1 && action != .cycle) {
+                guard let host = me.appDock.hosts.first(where:{ $0.screen == anchor.display }),
+                      let latest = host.anchor(.app(id)) else { return }
+                me.dock.select(app,at:latest)
+                me.begin(app,anchor:latest,step:nil,snapshot:snapshot)
+                return
+            }
+            if rows.count == 1,let current,action == .minimizeOrPreviews,let target = current.handle {
+                let revision = me.version
+                me.catalog.queue.async { [weak me] in
+                    guard target.hasFocus else { return }
+                    let controls = WindowActions(target:target)
+                    guard !controls.minimized,target.hasFocus,!target.owner.isTerminated else { return }
+                    if !controls.perform(.minimize,on:target) {
+                        DispatchQueue.main.async { [weak me] in
+                            guard let me,me.version == revision else { return }
+                            me.notice(AppNotice("Не удалось свернуть окно","Could not minimize the window"))
+                        }
+                    }
+                }
+                return
+            }
+            let direction:Int
+            if case .scroll(let delta) = gesture { direction = delta }
+            else { direction = 1 }
+            let selected = me.dockCycle.next(rows.map(\.id),current:current?.id,
+                now:ProcessInfo.processInfo.systemUptime,direction:direction)
+            guard let target = rows.first(where:{ $0.id == selected }),target.id != current?.id else { return }
+            me.activation.open(target,from:current)
+        }
+    }
+
+    func hover(_ app:NSRunningApplication, at anchor:Anchor,preparing:Bool = false,fileDrag:Bool = false) {
         guard isRunning, !keyboardBusy, !activation.busy, let bundle = app.bundleIdentifier, Access.allowed(bundle),
               prefs.value.allows(.dock,bundle) else { return }
         cancel()
+        picker.model.fileDrag = fileDrag
         begin(app,anchor:anchor,step:nil,preparing:preparing)
     }
 
     func showHover(_ app:NSRunningApplication,at anchor:Anchor) {
         guard dockBusy, sessionOwner == app, !picker.shown else { return }
         guard isRunning, !activation.busy, !app.isTerminated, let bundle = app.bundleIdentifier,
-              prefs.value.allows(.dock,bundle), Access.allowed(bundle), Access.allowed("com.apple.dock")
+              prefs.value.allows(.dock,bundle), Access.allowed(bundle), dockHasAccess,
+              self.anchor?.appDock == anchor.appDock
         else { cancel(); return }
         self.anchor = anchor
         reveal = true
         showIfNeeded()
     }
 
-    private func begin(_ app:NSRunningApplication,anchor:Anchor?,step:Int?,preparing:Bool = false) {
+    private func begin(_ app:NSRunningApplication,anchor:Anchor?,step:Int?,preparing:Bool = false,snapshot:Snapshot? = nil) {
         version &+= 1
         let token = version
         source = anchor == nil ? .keyboard : .dock
@@ -339,13 +444,14 @@ final class Switcher {
                 self.showIfNeeded()
             }
         }
-        let style = anchor == nil ? prefs.value.keyboard.style : prefs.value.dock.style
+        if let snapshot { load(snapshot);return }
+        let style = prefs.value.profile(anchor == nil ? .keyboard:.dock,for:app.bundleIdentifier ?? "").style
         scan(app,style:style) { me,snapshot,_ in me.load(snapshot) }
     }
 
     // One foreground request for Dock, window switching or the application
     // rail. Cancel before queuing the next one and between slow AX calls.
-    private func scan(_ app:NSRunningApplication,style:Presentation,delay:Double = 0,
+    private func scan(_ app:NSRunningApplication,style:Presentation,delay:Double = 0,deliverAfter:DispatchTime? = nil,
                       reply:@escaping (Switcher,Snapshot,Bool)->Void) {
         pendingScan?.cancel()
         let token = version
@@ -356,11 +462,14 @@ final class Switcher {
             let snapshot = allowed ? self.catalog.scan(app,forPicker:style,cancelled:{ job.isCancelled }) :
                 Snapshot(windows:[],current:nil)
             guard !job.isCancelled else { return }
-            DispatchQueue.main.async { [weak self] in
+            let deliver = DispatchWorkItem { [weak self] in
                 guard let self,self.version == token,self.pendingScan === job else { return }
                 self.pendingScan = nil
                 reply(self,snapshot,allowed)
             }
+            if let deliverAfter,deliverAfter > .now() {
+                DispatchQueue.main.asyncAfter(deadline:deliverAfter,execute:deliver)
+            } else { DispatchQueue.main.async(execute:deliver) }
         }
         job = request
         pendingScan = request
@@ -374,12 +483,18 @@ final class Switcher {
               (source != .keyboard || owner.isActive) else { cancel();return }
         let available = snapshot.windows.filter(\.selectable)
         guard !available.isEmpty else { cancel();return }
-        entries = snapshot.windows
+        entries = ordered(snapshot.windows)
         origin = entries.first { $0.id == snapshot.current }
         if source == .keyboard && available.count == 1 && origin != nil { cancel();return }
         var state = Selection(available.map(\.id),current:snapshot.current)
         for step in steps { state.step(step) }
-        if source == .dock { state.highlight(available[0].id) }
+        // The first keyboard step still means "previous actual window".
+        // Only the visual order and subsequent steps follow the pins.
+        if !picker.model.pinned.isEmpty {
+            let selected = state.chosen
+            state = Selection(entries.filter(\.selectable).map(\.id),current:selected)
+        }
+        if source == .dock, let first = entries.first(where:\.selectable) { state.highlight(first.id) }
         session = state
         if released { for key in arrows { navigate(key) }; confirm();return }
         if dockBusy && !reveal {
@@ -398,10 +513,13 @@ final class Switcher {
         picker.present(entries,selection:session?.chosen,options:prefs.value,anchor:anchor)
         guard picker.shown else { cancel(); return }
         watchPanel()
+        if !dockBusy { picker.peek.scheduleSelection(in:picker) }
+        prepareVoiceOverActions()
         if dockBusy {
+            appDock.dismissHints()
             dock.keepPicker(at:NSEvent.mouseLocation)
             escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching:.keyDown) { [weak self] e in
-                if e.keyCode == 53 { self?.cancel() }
+                if e.keyCode == 53 { self?.dock.cancelFile(); self?.cancel() }
             }
         }
     }
@@ -414,7 +532,7 @@ final class Switcher {
             let lostAccess = self.applications.map { choice in
                 self.picker.model.applications?.status == .ready && !Access.allowed(choice.app)
             } ?? !Access.allowed(bundle)
-            if lostAccess || (self.dockBusy && !Access.allowed("com.apple.dock")) ||
+            if lostAccess || (self.dockBusy && !self.dockHasAccess) ||
                 (self.picker.model.style != .list && !CGPreflightScreenCaptureAccess()) {
                 self.configure()
                 return
@@ -432,6 +550,7 @@ final class Switcher {
         picker.peek.hide()
         session?.step(delta)
         picker.model.selected = session?.chosen
+        if !dockBusy { picker.peek.scheduleSelection(in:picker) }
         picker.announce()
     }
 
@@ -442,6 +561,7 @@ final class Switcher {
         let next = Navigation.index(from:index,key:key,count:state.order.count,columns:picker.model.columns)
         session?.highlight(state.order[next])
         picker.model.selected = session?.chosen
+        picker.peek.scheduleSelection(in:picker)
         picker.announce()
     }
 
@@ -456,12 +576,118 @@ final class Switcher {
         confirm()
     }
 
+    func dragPage(_ step:Int) {
+        guard dockBusy, picker.shown, picker.model.fileDrag, let state = session, !state.order.isEmpty else { return }
+        let index = state.chosen.flatMap { state.order.firstIndex(of:$0) } ?? 0
+        let next = min(state.order.count-1,max(0,index + step * picker.model.layout.capacity))
+        guard next != index else { return }
+        session?.highlight(state.order[next])
+        picker.model.selected = session?.chosen
+    }
+
+    func revealDragWindow(_ id:WindowID) {
+        guard dockBusy, isRunning, picker.shown, picker.model.fileDrag, picker.model.dragTarget == id,
+              prefs.value.dragFiles != false, let target = entries.first(where:{ $0.id == id }),
+              let bundle = target.app.bundleIdentifier, !target.app.isTerminated,
+              prefs.value.allows(.dock,bundle), Access.allowed(bundle), dockHasAccess,
+              session?.order.contains(id) == true else { cancel(); return }
+        cancel()
+        activation.open(target,from:nil,duringDrag:NSPasteboard(name:.drag).changeCount)
+    }
+
+    private func ordered(_ rows:[Candidate]) -> [Candidate] {
+        let ids = pins.matching(rows)
+        picker.model.pinned = Set(ids)
+        if ids.isEmpty { return rows }
+        let pinned = ids.compactMap { id in rows.first { $0.id == id } }
+        return pinned + rows.filter { !picker.model.pinned.contains($0.id) }
+    }
+
+    private func stopActions() {
+        for work in actionRequests.values { work.cancel() }
+        actionRequests.removeAll()
+    }
+
+    private func prepareVoiceOverActions() {
+        guard picker.shown, NSWorkspace.shared.isVoiceOverEnabled else { return }
+        for entry in entries { prepareActions(entry.id) }
+    }
+
+    // Keep AX button discovery off the initial render path. In particular a
+    // quick keystroke must never wait for controls on a background document.
+    private func prepareActions(_ id:WindowID) {
+        guard picker.shown, !picker.model.fileDrag, actionRequests[id] == nil,
+              let row = entries.first(where:{ $0.id == id }), row.selectable, !row.isOtherSpace,
+              let target = row.handle else { return }
+        let token = version
+        let thumbnails = picker.thumbnails
+        let sourceID = picker.model.style != .list && thumbnails.canPreview(id) ?
+            (row.captureID ?? thumbnails.memory.storedWindow(for:row)?.id ?? thumbnails.sources.sourceID(for:id)):nil
+        weak var ref:DispatchWorkItem?
+        let job = DispatchWorkItem { [weak self] in
+            guard let job = ref, !job.isCancelled else { return }
+            let controls = WindowActions(target:target,sourceID:sourceID)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.version == token, self.actionRequests[id] === job else { return }
+                self.actionRequests[id] = nil
+                guard let i = self.entries.firstIndex(where:{ $0.id == id }),
+                      let j = self.picker.model.cards.firstIndex(where:{ $0.id == id }) else { return }
+                self.entries[i].actions = controls
+                self.picker.model.cards[j].actions = controls
+                if sourceID == nil, self.picker.model.hover == id, self.picker.model.style != .list,
+                   self.picker.thumbnails.sources.sourceID(for:id) != nil,
+                   self.picker.thumbnails.canPreview(id) { self.prepareActions(id) }
+            }
+        }
+        ref = job
+        actionRequests[id] = job
+        catalog.queue.async(execute:job)
+    }
+
+    private func perform(_ action:WindowAction,for id:WindowID) {
+        guard isRunning, picker.shown, !picker.model.fileDrag, let source,
+              (applications?.windows ?? session)?.order.contains(id) == true,
+              let row = entries.first(where:{ $0.id == id }),!row.isOtherSpace,
+              let target = row.handle,let bundle = row.app.bundleIdentifier,
+              allowsAction(source,bundle),Access.allowed(bundle) else { return }
+        if action == .pin {
+            guard row.actions.canPin, !target.owner.isTerminated else { return }
+            pins.toggle(id,target:target)
+            // Reflect the pin immediately but keep this session's positions
+            // fixed so the next click cannot hit a different document.
+            picker.model.pinned = Set(pins.matching(entries))
+            return
+        }
+        if action == .minimize && row.actions.restoreBySelection {
+            choose(id)
+            return
+        }
+        cancel()
+        let deadline = DispatchTime.now() + 0.8
+        let request = DispatchWorkItem { [weak self] in
+            guard DispatchTime.now() < deadline, row.actions.perform(action,on:target) else {
+                DispatchQueue.main.async { [weak self] in
+                    let message = action == .zoom ? AppNotice("Не удалось изменить размер окна","Could not resize the window") :
+                        row.actions.minimized ? AppNotice("Не удалось восстановить окно","Could not restore the window") :
+                        AppNotice("Не удалось свернуть окно","Could not minimize the window")
+                    self?.notice(message)
+                }
+                return
+            }
+        }
+        request.notify(queue:.main) { [weak self,weak request] in
+            if self?.closeRequest === request { self?.closeRequest = nil }
+        }
+        closeRequest = request
+        catalog.queue.async(execute:request)
+    }
+
     private func close(_ id:WindowID) {
         let windows = applications?.windows ?? session
-        guard isRunning, picker.shown, let source, windows?.order.contains(id) == true,
+        guard isRunning, picker.shown, !picker.model.fileDrag,let source, windows?.order.contains(id) == true,
               let entry = entries.first(where:{ $0.id == id }), let target = entry.handle,
               let button = entry.closeButton, let bundle = entry.app.bundleIdentifier,
-              prefs.value.allows(source,bundle) else { return }
+              allowsAction(source,bundle) else { return }
         // End the selection first. Releasing Command must not activate another
         // window, and the panel must not cover the application's save sheet.
         cancel()
@@ -506,6 +732,9 @@ final class Switcher {
                 for id in closed {
                     self.session?.remove(id)
                     self.applications?.remove(id)
+                    self.picker.peek.invalidate(id)
+                    self.pins.remove(id)
+                    self.picker.model.pinned.remove(id)
                 }
                 if self.session?.open == false { self.cancel();return }
                 self.entries.removeAll { closed.contains($0.id) }
@@ -541,15 +770,16 @@ extension Switcher {
         let token = version
         let delay = prefs.value.keyboard.delay
         let start = DispatchTime.now()
-        // A tap does no window work. During a hold prepare only the current
-        // choice, leaving the user's reveal deadline and modifier unchanged.
-        if delay >= 100 && prefs.value.keyboard.style != .list {
-            let prepare = max(80,delay-210)
-            DispatchQueue.main.asyncAfter(deadline:start+prepare/1000) { [weak self] in
+        // Resolve only the selected app's metadata first. A short tap can
+        // cancel the scan without starting any screen reads.
+        if delay >= 100 && prefs.value.profile(.keyboard,for:selection.app).style != .list {
+            let prepare = max(35,delay-210)
+            let pixels = start+prepare/1000
+            DispatchQueue.main.asyncAfter(deadline:start+max(8,prepare-27)/1000) { [weak self] in
                 guard let self,self.version == token,!self.released,!self.picker.shown,
                       self.sessionOwner?.isActive == true,self.applications?.app == selection.app,
                       self.prefs.value.allows(.keyboard,selection.app),Access.allowed(selection.app) else { return }
-                self.showApplications(preparing:true)
+                self.showApplications(preparing:true,deliverAfter:pixels)
             }
         }
         DispatchQueue.main.asyncAfter(deadline:start+delay/1000) { [weak self] in
@@ -562,6 +792,8 @@ extension Switcher {
         guard var current = applications, !released else { return }
         update(&current)
         if current.app != applications?.app {
+            stopActions()
+            picker.model.pinned = []
             pendingScan?.cancel()
             pendingScan = nil
             entries.removeAll()
@@ -574,7 +806,7 @@ extension Switcher {
         changeApplication { $0.navigate(command) }
     }
 
-    private func showApplications(preparing:Bool = false) {
+    private func showApplications(preparing:Bool = false,deliverAfter:DispatchTime? = nil) {
         guard let choice = applications, isRunning, !released else { return }
         picker.peek.hide()
         let visible = picker.shown
@@ -583,14 +815,18 @@ extension Switcher {
             return
         }
         picker.model.selected = choice.windows?.chosen
+        if !preparing, choice.inWindows, choice.windows?.chosen != nil {
+            picker.peek.scheduleSelection(in:picker)
+        }
         if !visible && !preparing { watchPanel() }
+        if !preparing && !visible { prepareVoiceOverActions() }
         guard choice.windows == nil, pendingScan == nil, let app = history.apps[choice.app] else { return }
         let revision = choice.revision
         // Coalesce rapid Tab presses. A deliberate window selection has priority.
-        scan(app,style:picker.model.style,delay:visible && !choice.inWindows ? 0.045:0) { me,snapshot,allowed in
+        scan(app,style:picker.model.style,delay:visible && !choice.inWindows ? 0.045:0,deliverAfter:deliverAfter) { me,snapshot,allowed in
             guard me.isRunning,me.applications?.revision == revision,
                   me.history.apps[choice.app] == app,!app.isTerminated else { return }
-            me.entries = snapshot.windows.filter(\.selectable)
+            me.entries = me.ordered(snapshot.windows.filter(\.selectable))
             guard me.applications?.load(me.entries.map(\.id),revision:revision) == true else { return }
             if me.released {
                 if me.keyboard.awaitingWindow { me.confirmApplication() }
@@ -598,7 +834,11 @@ extension Switcher {
                 return
             }
             me.picker.model.applications?.status = allowed ? .ready:.blocked
+            me.picker.resolveApplicationLayout(count:me.entries.count)
             me.picker.populate(me.entries,selection:me.applications?.windows?.chosen)
+            if preparing && !me.picker.shown { me.picker.prepareApplicationView() }
+            if me.applications?.inWindows == true { me.picker.peek.scheduleSelection(in:me.picker) }
+            me.prepareVoiceOverActions()
             me.picker.announce()
         }
     }

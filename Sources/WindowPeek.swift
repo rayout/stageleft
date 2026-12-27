@@ -87,19 +87,54 @@ struct PeekView: View {
     }
 }
 
-// One disposable, mouse-transparent surface below the picker. There is no
-// activation or undo operation: hovering never changes another app's windows.
+enum PeekInput {
+    case pointer, keyboard
+
+    func target(in model:PickerState) -> WindowID? {
+        guard model.profile.showsPeek,model.style != .list,!model.fileDrag,model.windowFilter == nil else { return nil }
+        let id:WindowID?
+        switch self {
+        case .pointer:
+            id = model.peekableHover
+        case .keyboard:
+            guard model.edge == nil else { return nil }
+            if let apps = model.applications {
+                guard apps.inWindows,apps.status == .ready,model.options.privacy(for:apps.selected.id) == .normal
+                else { return nil }
+            }
+            id = model.selected
+        }
+        guard let id,model.cards.contains(where:{ $0.id == id && $0.enabled }) else { return nil }
+        return id
+    }
+}
+
+// One disposable, mouse-transparent surface below the picker. Neither
+// pointer nor keyboard dwell changes the focus of another app's windows.
 final class WindowPeek {
     private var request:Task<Void,Never>?
     private var fallback:Task<Void,Never>?
     private var waiting:(id:WindowID,deadline:ContinuousClock.Instant)?
     private var preparing:(revision:UInt64,date:Date?)?
+    private var input = PeekInput.pointer
+    private var stationaryPointer:CGPoint?
+    private var movement:Any?
     private(set) var overlay:PassivePanel?
     private(set) var target:WindowID?
     private(set) var imageSize:CGSize?
     var shown:Bool { overlay?.isVisible == true }
 
+    deinit {
+        if let movement { NSEvent.removeMonitor(movement) }
+    }
+
     func hide() {
+        if let movement { NSEvent.removeMonitor(movement);self.movement = nil }
+        stationaryPointer = nil
+        clearFrame()
+    }
+
+    private func clearFrame() {
         request?.cancel()
         request = nil
         fallback?.cancel()
@@ -115,15 +150,41 @@ final class WindowPeek {
 
     func invalidate(_ id:WindowID) {
         guard let dwell = waiting,dwell.id == id else { return }
-        hide()
-        // A replaced frame is not a mouse exit. Keep the original deadline.
+        clearFrame()
+        // A replaced frame doesn't change the input or restart the dwell.
         waiting = dwell
     }
 
     func schedule(_ id:WindowID?,in picker:PickerPanel) {
+        // Scrolling into view can move a card under a stationary mouse.
+        // Do not let a synthetic enter/exit steal keyboard selection.
+        if let stationaryPointer,stationaryPointer == NSEvent.mouseLocation { return }
         hide()
-        guard let id,picker.shown,picker.model.profile.showsPeek,picker.model.style != .list,
-              picker.model.cards.contains(where:{ $0.id == id && $0.enabled }) else { return }
+        guard let id,picker.shown,PeekInput.pointer.target(in:picker.model) == id else { return }
+        input = .pointer
+        start(id,in:picker)
+    }
+
+    func scheduleSelection(in picker:PickerPanel) {
+        hide()
+        guard picker.shown,let id = PeekInput.keyboard.target(in:picker.model) else { return }
+        input = .keyboard
+        let point = NSEvent.mouseLocation
+        if !picker.panel.ignoresMouseEvents,picker.panel.frame.contains(point) {
+            stationaryPointer = point
+            // A movement within the same tile doesn't fire SwiftUI onHover.
+            // Observe only our picker until the mouse actually moves again.
+            movement = NSEvent.addLocalMonitorForEvents(matching:.mouseMoved) { [weak self,weak picker] event in
+                if let picker,event.window === picker.panel,NSEvent.mouseLocation != point {
+                    self?.schedule(picker.model.peekableHover,in:picker)
+                }
+                return event
+            }
+        }
+        start(id,in:picker)
+    }
+
+    private func start(_ id:WindowID,in picker:PickerPanel) {
         let start = ContinuousClock.now
         request = Task { @MainActor [weak self,weak picker] in
             // Prepare one detailed still while the last part of the dwell
@@ -143,29 +204,32 @@ final class WindowPeek {
               let rect = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,
                                           size:image.size,saved:card.rememberedAt != nil) else { return }
         let revision = picker.thumbnails.revision
-        if let preparing, preparing.revision == revision && preparing.date == card.rememberedAt { return }
+        // Keep only the timestamp while awaiting the worker. A cancelled
+        // request must not retain an old card and its image after a privacy change.
+        let rememberedAt = card.rememberedAt
+        if let preparing, preparing.revision == revision && preparing.date == rememberedAt { return }
         if preparing != nil { invalidate(id) }
-        preparing = (revision,card.rememberedAt)
+        preparing = (revision,rememberedAt)
         let scale = screen.backingScaleFactor
         let pixels = PeekLayout.requestedPixels(rect,scale:scale)
         // Take the first sufficiently sharp frame and keep its geometry
         // stable. A slow new still must not hold up an existing Retina card.
         @MainActor func present(_ detail:CGImage,in picker:PickerPanel,using peek:WindowPeek) -> Bool {
             guard !Task.isCancelled,!peek.shown,picker.panel.screen == screen,picker.thumbnails.revision == revision,
-                  let latest = peek.card(id,in:picker),latest.image != nil,latest.rememberedAt == card.rememberedAt else { return false }
+                  let latest = peek.card(id,in:picker),latest.image != nil,latest.rememberedAt == rememberedAt else { return false }
             let size = CGSize(width:detail.width,height:detail.height)
-            guard let box = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,size:size,saved:card.rememberedAt != nil),
+            guard let box = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,size:size,saved:rememberedAt != nil),
                   let frame = PeekLayout.sharpFrame(box,pixels:size,scale:scale) else { return false }
             peek.show(latest,image:NSImage(cgImage:detail,size:.zero),rect:frame,picker:picker,screen:screen)
             return true
         }
         request = Task { @MainActor [weak self,weak picker] in
             guard !Task.isCancelled,let picker,
-                  let detail = await picker.thumbnails.detail(for:id,pixels:pixels,rememberedAt:card.rememberedAt) else { return }
+                  let detail = await picker.thumbnails.detail(for:id,pixels:pixels,rememberedAt:rememberedAt) else { return }
             try? await Task.sleep(until:deadline,clock:.continuous)
             if let self,present(detail,in:picker,using:self) { self.fallback?.cancel() }
         }
-        guard card.rememberedAt == nil else { return }
+        guard rememberedAt == nil else { return }
         fallback = Task { @MainActor [weak self,weak picker] in
             try? await Task.sleep(until:deadline.advanced(by:.milliseconds(32)),clock:.continuous)
             guard !Task.isCancelled,let self,!self.shown,let picker,picker.thumbnails.revision == revision,
@@ -175,7 +239,7 @@ final class WindowPeek {
     }
 
     private func card(_ id:WindowID,in picker:PickerPanel) -> Card? {
-        guard !Task.isCancelled,picker.shown,picker.model.hover == id,
+        guard !Task.isCancelled,picker.shown,input.target(in:picker.model) == id,
               picker.thumbnails.canPreview(id) else { return nil }
         return picker.model.cards.first { $0.id == id && $0.enabled }
     }

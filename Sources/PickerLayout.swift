@@ -27,20 +27,33 @@ struct PickerLayout: Equatable {
         return density(live) < 2 && density(saved) > density(live)*1.25
     }
 
-    // Keep the frame still while the selected app's window count changes.
-    // The title, application rail and hints occupy 172 points including padding.
+    // Keep the application rail width fixed as the window count changes.
+    // The title, rail and hints occupy 172 points including padding.
     static let applicationHeader: CGFloat = 172
-    init(applications profile:Profile, available:CGSize, images:Bool) {
+    init(applications requested:Profile, available:CGSize, images:Bool, count:Int? = nil) {
+        let automatic = requested.style == .auto
+        let profile = requested.resolved(for:count ?? 0)
         let level = min(2,max(0,profile.size))
-        let width = min(max(1,available.width-Self.margin),CGFloat(192+level*52)*3+Self.gap*2)
+        let width = min(max(1,available.width-Self.margin),CGFloat(192+(automatic ? 2:level)*52)*3+Self.gap*2)
         let height = max(1,available.height-Self.applicationHeader)
         let list = !images || profile.style == .list || width < 176 || height < 130
+        if automatic, !list, profile.style == .grid, let count {
+            let space = CGSize(width:width+Self.margin,height:height+Self.header)
+            let grid = PickerLayout(profile:profile,count:count,available:space)
+            style = grid.style
+            columns = grid.columns
+            vertical = grid.vertical
+            tile = grid.tile
+            capacity = grid.capacity
+            size = CGSize(width:space.width,height:grid.size.height-Self.header+Self.applicationHeader)
+            return
+        }
         columns = 1
         style = list ? .list:.strip
         vertical = list
         if list {
             tile = CGSize(width:width,height:CGFloat(32+level*7))
-            capacity = min(4,max(1,Int((height+4)/(tile.height+4))))
+            capacity = min(automatic ? 8:4,max(1,Int((height+4)/(tile.height+4))))
             size = CGSize(width:width+Self.margin,
                           height:min(height,(tile.height+4)*CGFloat(capacity)-4)+Self.applicationHeader)
         } else {
@@ -73,8 +86,9 @@ struct PickerLayout: Equatable {
         return result
     }
 
-    init(profile:Profile, count:Int, available:CGSize, edge:Edge? = nil, images:Bool = true) {
+    init(profile requestedProfile:Profile, count:Int, available:CGSize, edge:Edge? = nil, images:Bool = true) {
         let n = max(1,count)
+        let profile = requestedProfile.resolved(for:n)
         let level = min(2,max(0,profile.size))
         let maxWidth = max(1,available.width-Self.margin)
         let maxHeight = max(1,available.height-Self.header)
@@ -123,7 +137,7 @@ struct PickerLayout: Equatable {
             let height = min(maxHeight-30,round(width*0.60)+50)
             tile = CGSize(width:width,height:height)
             content = CGSize(width:width+54,height:height+30)
-        case .strip:
+        case .strip, .auto:
             style = .strip
             columns = 1
             vertical = alongSide

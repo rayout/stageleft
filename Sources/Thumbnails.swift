@@ -70,7 +70,11 @@ final class Thumbnails {
     func begin(_ candidates:[Candidate],model:PickerState) {
         clear()
         model.visibility = { _,_ in }
-        guard model.style != .list else { return }
+        guard model.style != .list, !candidates.isEmpty,
+              candidates.allSatisfy({ candidate in
+                  guard let bundle = candidate.app.bundleIdentifier else { return false }
+                  return model.options.privacy(for:bundle) == .normal
+              }) else { return }
         self.candidates = candidates
         self.model = model
         maxPixels = model.layout.previewPixels
@@ -137,7 +141,7 @@ final class Thumbnails {
     func canPreview(_ id:WindowID) -> Bool {
         guard visible.contains(id),let window = candidates.first(where:{ $0.id == id && $0.selectable }),
               !window.app.isTerminated,let bundle = window.app.bundleIdentifier else { return false }
-        return CGPreflightScreenCaptureAccess() && Access.allowed(bundle)
+        return model?.options.privacy(for:bundle) == .normal && CGPreflightScreenCaptureAccess() && Access.allowed(bundle)
     }
 
     // A card can already contain a full-density frame, including an off-Space
@@ -188,9 +192,8 @@ final class Thumbnails {
 
 
     @MainActor private func image(for entry:Candidate,pixels:Int) async throws -> ImageResult? {
-        // The providers check screen access on their worker before and after
-        // each read. Do not serialize a second preflight per tile ahead of
-        // the key-release handler. Delivery still checks permission below.
+        // The first window lookup checks screen access for the batch.
+        // A later queued read or a retry must start a fresh check.
         guard let bundle = entry.app.bundleIdentifier, !entry.app.isTerminated,
               Access.allowed(bundle) else { return nil }
         try Task.checkCancellation()
@@ -226,6 +229,7 @@ final class Thumbnails {
 
 
     @MainActor private func systemFrame(for entry:Candidate,pixels:Int,bundle:String,includeAll:Bool) async throws -> CGImage? {
+        let firstLookup = sources.sourceID(for:entry.id) == nil
         guard var source = try await sources.window(for:entry.id,among:candidates,includeAll:includeAll)
         else { return nil }
         for delay in [UInt64(0),100_000_000,230_000_000] {
@@ -241,13 +245,13 @@ final class Thumbnails {
             try Task.checkCancellation()
             guard visible.contains(entry.id), model?.cards.contains(where:{ $0.id == entry.id }) == true,
                   !entry.app.isTerminated,Access.allowed(bundle) else { return nil }
-            // The default snapshot verifies sharing, owner and screen access
-            // on both sides of the actual read, outside the UI actor.
-            if capture != nil && !CGPreflightScreenCaptureAccess() { return nil }
+            // Screen access is checked when resolving a fresh batch and at
+            // delivery. Keep the WindowServer checks per window on both sides.
+            if (!firstLookup || delay != 0 || capture != nil) && !CGPreflightScreenCaptureAccess() { return nil }
             captureCount += 1
             do {
                 let ordinary = delay == 0 && !entry.fullScreen && !entry.minimized && !entry.isOtherSpace
-                let read = capture ?? { try await Self.snapshot($0,$1,$2,ordinaryCard:ordinary) }
+                let read = capture ?? { try await Self.readSharedWindow($0,$1,$2,ordinaryCard:ordinary) }
                 if let frame = try await read(source,pixels,entry.bounds?.size) { return frame }
             } catch { if !Self.retryable(error) { throw error } }
         }
@@ -258,6 +262,7 @@ final class Thumbnails {
     // moved on cannot promote the previous card. Never interrupt a read
     // that's already in progress or let a fourth one run in parallel.
     private func dequeue(_ model:PickerState) -> WindowID {
+        if let target = model.dragTarget,let i = wanted.firstIndex(of:target) { return wanted.remove(at:i) }
         if let hover = model.hover,let i = wanted.firstIndex(of:hover) { return wanted.remove(at:i) }
         if let selected = model.selected,let i = wanted.firstIndex(of:selected) { return wanted.remove(at:i) }
         return wanted.removeFirst()
@@ -348,7 +353,15 @@ final class Thumbnails {
 
     static func snapshot(_ window: SCWindow,_ pixels:Int,_ original:CGSize? = nil,
                          ordinaryCard:Bool = false) async throws -> CGImage? {
-        guard WindowSources.canRead(window) else { throw CancellationError() }
+        guard CGPreflightScreenCaptureAccess() else { throw CancellationError() }
+        let result = try await readSharedWindow(window,pixels,original,ordinaryCard:ordinaryCard)
+        guard CGPreflightScreenCaptureAccess() else { throw CancellationError() }
+        return result
+    }
+
+    private static func readSharedWindow(_ window:SCWindow,_ pixels:Int,_ original:CGSize?,
+                                         ordinaryCard:Bool) async throws -> CGImage? {
+        guard WindowSources.stillShared(window) else { throw CancellationError() }
         let surface = window.frame.size
         let projected = window.isOnScreen && WindowPerspective.projected(surface,original:original)
         let filter = SCContentFilter(desktopIndependentWindow:window)
@@ -375,7 +388,7 @@ final class Thumbnails {
         } else {
             image = try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:config)
         }
-        guard WindowSources.canRead(window) else { throw CancellationError() }
+        guard WindowSources.stillShared(window) else { throw CancellationError() }
         guard hasContent(image) else { return nil }
         if projected,let original {
             return WindowPerspective.corrected(image,original:original,pixels:pixels) ?? image
