@@ -1,19 +1,17 @@
 {
-  "version": "0.3.2",
+  "version": "0.3.3",
   "ru": {
-    "summary": "Группы приложений и новый вид панели",
+    "summary": "Одна панель вместо двух",
     "items": [
-      "Чтобы собрать группу, зажмите ⌥ и перетащите один значок на другой.",
-      "Выберите фон, индикаторы окон и эффект наведения на живом примере.",
-      "Настройте щелчок отдельно для каждой программы."
+      "Панель StageLeft теперь скрывает Dock macOS. Чтобы оставить обе панели, откройте «Панель → Основное».",
+      "При выключении панели, паузе или выходе из StageLeft возвращаются прежние настройки Dock."
     ]
   },
   "en": {
-    "summary": "App groups and a fresh look for the Dock",
+    "summary": "One Dock at a time",
     "items": [
-      "Hold ⌥ and drag one icon onto another to group apps.",
-      "Try Dock backgrounds, window indicators and hover effects in a live preview.",
-      "Choose what a click does for each app."
+      "The StageLeft Dock now hides the macOS Dock. To keep both, go to App Dock → General.",
+      "Turn off the StageLeft Dock, pause or quit StageLeft to restore your Dock settings."
     ]
   }
 }

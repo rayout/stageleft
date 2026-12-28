@@ -165,7 +165,7 @@ figcaption { text-align: center; margin: clamp(18px, 1.8vw, 28px) auto 0; positi
 #app-dock { align-items: center }
 #app-dock p + p { margin-top: 1em }
 #app-dock p { text-wrap: pretty }
-#app-dock strong { white-space: nowrap; font-weight: 580; color: var(--text) }
+#app-dock strong { text-wrap: pretty; font-weight: 580; color: var(--text) }
 #app-dock p a { color: var(--lime); text-decoration: underline; text-underline-offset: .18em }
 #dock-shot {
   max-width: 555px; min-width: 0; width: 100%; justify-self: center;

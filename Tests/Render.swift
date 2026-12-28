@@ -15,7 +15,8 @@ struct Render {
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
         let prefs = Preferences(defaults:defaults)
-        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.3.2"))
+        let version = try JSONDecoder().decode(ReleaseNotes.self,from:Data(contentsOf:URL(fileURLWithPath:"App/WhatsNew.json"))).version
+        let settings = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:version))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:870,height:736),
             styleMask:[.borderless],backing:.buffered,defer:false)
         window.isOpaque = false
@@ -27,9 +28,18 @@ struct Render {
 
         if args.contains("--dock-changes") {
             prefs.value.onboarded = true
+            prefs.value.keyboard.enabled = false
+            prefs.value.dock.enabled = false
             let engine = settings.engine
             let bar = engine.appDock
             var scans = 0
+            var system = SystemDockSettings()
+            var writes = 0
+            engine.systemDock = SystemDock(defaults:defaults,read:{ system },apply:{ _,next in
+                system = next
+                writes += 1
+                return true
+            })
             bar.applications = { scans += 1;return [] }
             prefs.appDock.enabled = true
             prefs.appDock.visibility = .edge
@@ -57,6 +67,45 @@ struct Render {
             prefs.appDock.hide("test.app")
             bar.settingsChanged(from:old)
             precondition(scans == 1)
+            precondition(engine.replacesSystemDock && writes == 1)
+            // Switching modes must never reapply the system Dock override.
+            for mode in AppDockOptions.Visibility.allCases {
+                let old = prefs.appDock
+                prefs.appDock.visibility = mode
+                bar.settingsChanged(from:old)
+                if mode == .always {
+                    let covering = AppDockActivity(count:1,focused:Displays.flip(host.layout.frame))
+                    host.setVisibility(mode,active:covering)
+                    precondition(host.window.isVisible)
+                    // The launcher must outlive a hidden settings window.
+                    app.hide(nil)
+                    let visible = host.window.isVisible
+                    app.unhideWithoutActivation()
+                    guard visible else { print("Hiding the app also hid the launcher");exit(9) }
+                }
+                precondition(engine.replacesSystemDock && writes == 1)
+            }
+            let before = prefs.appDock
+            prefs.appDock.hideSystemDock = false
+            bar.settingsChanged(from:before)
+            precondition(!engine.replacesSystemDock && system == SystemDockSettings())
+            prefs.appDock.hideSystemDock = true
+            engine.configure()
+            precondition(engine.replacesSystemDock)
+            engine.paused = true
+            engine.configure()
+            precondition(!engine.replacesSystemDock && bar.hosts.isEmpty && system == SystemDockSettings())
+            engine.paused = false
+            engine.configure()
+            precondition(engine.replacesSystemDock)
+            prefs.appDock.enabled = false
+            engine.configure()
+            precondition(!engine.replacesSystemDock && system == SystemDockSettings())
+            prefs.appDock.enabled = true
+            engine.configure()
+            engine.stop()
+            precondition(!engine.replacesSystemDock && system == SystemDockSettings() && writes == 8)
+            print("Panel ownership: toggle, redraw, pause, resume, disable and stop passed")
             return
         }
 
@@ -306,7 +355,7 @@ struct Render {
                 settings.page = page
                 try save(SettingsView(model:settings,prefs:prefs),870,736,prefix+page.rawValue)
             }
-            defaults.set("v0.3.2",forKey:"releaseTag")
+            defaults.set("v"+version,forKey:"releaseTag")
             defaults.set(Date(timeIntervalSince1970:1798106400),forKey:"releaseCheckedAt")
             let sample = SettingsModel(prefs,updates:UpdateChecker(defaults:defaults,installed:"0.3.1"))
             sample.access = settings.access

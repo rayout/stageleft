@@ -3,7 +3,7 @@ import AppKit
 // One nonactivating surface per selected screen. Keep it open across the
 // pointer's diagonal path to a picker. Hidden shelves have no polling timer.
 final class AppDockHost {
-    let screen:NSScreen
+    private(set) var screen:NSScreen
     let window = AppDockWindow()
     private(set) var strip:AppDockStrip
     weak var dock:AppDock?
@@ -22,6 +22,9 @@ final class AppDockHost {
         self.screen = screen
         self.dock = dock
         strip = AppDockStrip(layout:layout,style:style,icons:icons,groups:groups)
+        // Hiding StageLeft's settings must not also hide the launcher.
+        // Only the visibility policy below should order it out.
+        window.canHide = false
         hint.ignoresMouseEvents = true
         hint.level = NSWindow.Level(rawValue:NSWindow.Level.statusBar.rawValue+1)
         install()
@@ -54,8 +57,9 @@ final class AppDockHost {
         strip.pinDrop = { [weak self] item,ids in self?.dock?.pinDropped(ids,on:item) ?? false }
     }
 
-    func update(_ next:AppDockLayout,style:Options,icons:[String:AppDockIcon],groups:[UUID:AppDockIcon] = [:]) {
-        if layout.frame != next.frame || layout.edge != next.edge || layout.separators != next.separators ||
+    func update(_ next:AppDockLayout,on screen:NSScreen,style:Options,icons:[String:AppDockIcon],groups:[UUID:AppDockIcon] = [:]) {
+        self.screen = screen
+        if layout.frame != next.frame || layout.area != next.area || layout.edge != next.edge || layout.separators != next.separators ||
             layout.cells.map(\.item) != next.cells.map(\.item) || layout.overflow != next.overflow ||
             layout.launcherName != next.launcherName || layout.scrollEnabled != next.scrollEnabled || layout.style != next.style ||
             strip.style != style || strip.language != InterfaceLanguage.current {
@@ -87,7 +91,7 @@ final class AppDockHost {
 
     func track(_ point:CGPoint) {
         guard hides else { return }
-        let zone = layout.revealZone(in:screen.visibleFrame)
+        let zone = layout.revealZone
         if !window.isVisible {
             if !zone.contains(point) {
                 revealWork?.cancel()
@@ -113,7 +117,7 @@ final class AppDockHost {
             }
             return
         }
-        if engaged || layout.keepsOpen(point,in:screen.visibleFrame) ||
+        if engaged || layout.keepsOpen(point) ||
             dock?.engine?.usingAppDock(on:screen) == true {
             closeWork?.cancel()
             closeWork = nil
@@ -122,7 +126,7 @@ final class AppDockHost {
                 guard let self else { return }
                 self.closeWork = nil
                 guard self.hides, !self.engaged,self.dock?.engine?.usingAppDock(on:self.screen) != true,
-                      !self.layout.keepsOpen(NSEvent.mouseLocation,in:self.screen.visibleFrame) else { return }
+                      !self.layout.keepsOpen(NSEvent.mouseLocation) else { return }
                 self.dismissHint()
                 self.strip.resetHover()
                 self.window.orderOut(nil)
@@ -165,7 +169,7 @@ final class AppDockHost {
             case .right: rect.origin.x = self.layout.frame.minX-size.width-8
             case .bottom: rect.origin.y = self.layout.frame.maxY+8
             }
-            let area = self.screen.visibleFrame
+            let area = self.layout.area
             rect.origin.x = max(area.minX,min(area.maxX-size.width,rect.minX)).rounded()
             rect.origin.y = max(area.minY,min(area.maxY-size.height,rect.minY)).rounded()
             self.hint.contentView = view
@@ -380,9 +384,12 @@ final class AppDock {
             let style = engine.prefs.value
             if index >= hosts.count {
                 hosts.append(AppDockHost(screen,dock:self,layout:geometry,style:style,icons:icons,groups:groups))
-            } else { hosts[index].update(geometry,style:style,icons:icons,groups:groups) }
+            } else { hosts[index].update(geometry,on:screen,style:style,icons:icons,groups:groups) }
             hosts[index].setVisibility(config.visibility,active:active)
         }
+        // Wait for a usable replacement. Smart hiding, an open group and
+        // the example in Settings must never toggle the system Dock.
+        engine.systemDock?.setHidden(config.hideSystemDock)
     }
 
     func track(_ point:CGPoint) {

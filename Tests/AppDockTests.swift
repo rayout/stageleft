@@ -1,8 +1,94 @@
 import AppKit
 
 @main struct AppDockTests {
+    // The test suite and previews never attach a live Dock writer.
+    private static func checkSystemDock(_ defaults:UserDefaults) {
+        typealias State = SystemDockSettings
+        var current = State()
+        var writes = 0,reads = 0,failures = 0
+        var reject = false
+        func controller() -> SystemDock {
+            let dock = SystemDock(defaults:defaults,read:{ reads += 1;return current },apply:{ old,new in
+                precondition(old == current)
+                writes += 1
+                current.delay = new.delay
+                if reject { reject = false;return false }
+                current = new
+                return true
+            })
+            dock.failed = { _ in failures += 1 }
+            return dock
+        }
+        controller().setHidden(false)
+        precondition(writes == 0 && reads == 0)
+        for enabled:Bool? in [nil,false,true] {
+            for delay:Double? in [nil,0,0.42,1000,2000] {
+                let old = State(autoHide:enabled,delay:delay)
+                current = old
+                let dock = controller()
+                let start = writes
+                dock.setHidden(true)
+                precondition(current.autoHide == true && current.delay == max(1000,delay ?? 0) && dock.replaced)
+                let first = reads
+                for _ in 0..<25 { dock.setHidden(true) }
+                precondition(reads == first)
+                dock.setHidden(false)
+                dock.setHidden(false)
+                precondition(current == old && !dock.replaced && writes == start + (old == old.hidden ? 0:2))
+            }
+        }
+        current = State(delay:0.15)
+        var dock = controller()
+        dock.setHidden(true)
+        current.autoHide = false // Changed outside StageLeft.
+        dock.setHidden(false)
+        precondition(current == State(autoHide:false,delay:0.15))
+        current = State()
+        dock.setHidden(true)
+        current.delay = 0.75
+        dock.setHidden(false)
+        precondition(current == State(delay:0.75))
+
+        // A restart while enabled retains the first snapshot. Starting
+        // disabled after a crash must also release an abandoned override.
+        let original = State(autoHide:false,delay:0.1)
+        current = original
+        dock.setHidden(true)
+        let before = writes
+        dock = controller()
+        dock.setHidden(true)
+        precondition(current == original.hidden && before == writes)
+        dock.setHidden(false)
+        precondition(current == original)
+        dock.setHidden(true)
+        controller().setHidden(false)
+        precondition(current == original)
+        dock = controller()
+        reject = true
+        dock.setHidden(true)
+        precondition(!dock.replaced && failures == 1 && current == original)
+        dock.setHidden(false)
+        dock.setHidden(true)
+        reject = true
+        dock.setHidden(false)
+        precondition(failures == 2)
+        dock.restoreOnExit()
+        precondition(current == original)
+
+        var options = Options()
+        options.onboarded = true
+        options.keyboard.enabled = false
+        options.dock.enabled = true
+        var access = AccessState(finder:.allowed,replacesSystemDock:true)
+        precondition(access.missingTargets(for:options).isEmpty && access.availability(for:options) == .ready)
+        access.replacesSystemDock = false
+        precondition(access.missingTargets(for:options) == ["com.apple.dock"])
+        print("System Dock: restoration, custom values, external changes, failure, relaunch and permissions passed")
+    }
+
     static func main() {
         var config = AppDockOptions()
+        precondition(config.hideSystemDock)
         precondition(!config.enabled && config.edge == .bottom && config.click == .cycle)
         precondition(config.pinned.isEmpty && config.windowsOnly)
         precondition(config.launcher == .automatic && !config.scrollToCycle)
@@ -53,6 +139,7 @@ import AppKit
         let suite = "local.stageleft.dock.test.\(getpid())"
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
+        checkSystemDock(defaults)
         let prefs = Preferences(defaults:defaults)
         prefs.value.onboarded = true
         prefs.value.keyboard.enabled = true
@@ -61,6 +148,19 @@ import AppKit
         let legacy = Data(#"{"enabled":true,"edge":"right","click":"focusOrPreviews","size":48,"visibility":"edge","allDisplays":true,"showFolders":false,"windowsOnly":false,"pinned":["test.A"],"hidden":["test.B"]}"#.utf8)
         defaults.set(legacy,forKey:Preferences.dockKey)
         let migrated = Preferences(defaults:defaults).appDock
+        precondition(migrated.hideSystemDock)
+        var bothDocks = migrated
+        bothDocks.hideSystemDock = false
+        prefs.appDock = bothDocks
+        precondition(Preferences(defaults:defaults).appDock == bothDocks && !bothDocks.hideSystemDock)
+        bothDocks.hideSystemDock = true
+        precondition(bothDocks == migrated)
+        bothDocks.visibility = .always
+        bothDocks.enabled = false
+        prefs.appDock = bothDocks
+        let retained = Preferences(defaults:defaults)
+        retained.appDock.enabled = true
+        precondition(retained.appDock.visibility == .always && retained.appDock.hideSystemDock)
         precondition(migrated.enabled && migrated.pinned == [a] && migrated.hidden == [b] && migrated.size == 48)
         precondition(migrated.edge == .right && migrated.click == .focusOrPreviews && migrated.visibility == .edge)
         precondition(migrated.launcher == .automatic && !migrated.scrollToCycle)
@@ -180,6 +280,16 @@ import AppKit
         precondition(transition.delay(for:top,previous:2) == nil)
         precondition(transition.delay(for:AppDockActivity(),previous:2) == nil)
 
+        // The native Dock can reserve 88 points at launch. When the Dock
+        // goes away, a stationary pointer at the physical edge must work.
+        var left = AppDockOptions()
+        left.edge = .left
+        let inset = AppDockLayout(left,ids:[a,b],active:a,area:CGRect(x:88,y:0,width:2472,height:1410))
+        let flush = AppDockLayout(left,ids:[a,b],active:a,area:CGRect(x:0,y:0,width:2560,height:1410))
+        let edgePoint = CGPoint(x:0,y:flush.frame.midY)
+        precondition(inset.revealZone.minX == 88 && !inset.revealZone.contains(edgePoint))
+        precondition(flush.revealZone.contains(edgePoint) && flush.keepsOpen(edgePoint))
+        precondition(!flush.revealZone.contains(CGPoint(x:90,y:edgePoint.y)))
         var cases = 0
         for edge in Edge.allCases {
             config.edge = edge
@@ -193,7 +303,7 @@ import AppKit
                         let layout = AppDockLayout(config,ids:apps,active:apps.last,area:area)
                         precondition(layout.cells.first?.item == .launcher && layout.scrollEnabled == config.scrollToCycle)
                         precondition(area.contains(layout.frame))
-                        precondition(area.contains(layout.revealZone(in:area)))
+                        precondition(area.contains(layout.revealZone))
                         let visible = layout.cells.compactMap { $0.item.identifier }
                         precondition(visible.count+layout.overflow.count == n)
                         precondition(Set(visible+layout.overflow.compactMap(\.identifier)) == Set(apps))
@@ -232,9 +342,9 @@ import AppKit
                             precondition(all.filter { $0 == groupItem }.count == 1 && Set(all).count == all.count)
                             precondition(Set(all.compactMap(\.identifier)) == Set(ids))
                             precondition(area.contains(layout.frame))
-                            let zone = layout.revealZone(in:area)
-                            precondition(layout.keepsOpen(CGPoint(x:zone.midX,y:zone.midY),in:area))
-                            precondition(!layout.keepsOpen(CGPoint(x:area.maxX+60,y:area.maxY+60),in:area))
+                            let zone = layout.revealZone
+                            precondition(layout.keepsOpen(CGPoint(x:zone.midX,y:zone.midY)))
+                            precondition(!layout.keepsOpen(CGPoint(x:area.maxX+60,y:area.maxY+60)))
                             for (item,_) in layout.cells {
                                 let frame = layout.rect(for:item)!
                                 precondition(area.contains(frame))

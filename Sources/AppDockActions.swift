@@ -300,10 +300,14 @@ extension AppDock {
                 self?.edit { $0.windowsOnly.toggle() }
             }
             list.items.last?.state = engine.prefs.appDock.windowsOnly ? .on:.off
-            add(tr("Скрывать до наведения","Auto-Hide Dock")) { [weak self] in
-                self?.edit { $0.visibility = $0.visibility == .edge ? .smart:.edge }
+            let visibility = NSMenu()
+            for mode in AppDockOptions.Visibility.allCases {
+                let choice = AppDockCommand(mode.title) { [weak self] in self?.edit { $0.visibility = mode } }
+                choice.state = mode == engine.prefs.appDock.visibility ? .on:.off
+                choice.toolTip = mode.explanation
+                visibility.addItem(choice)
             }
-            list.items.last?.state = engine.prefs.appDock.visibility == .edge ? .on:.off
+            list.addItem(withTitle:tr("Видимость","Visibility"),action:nil,keyEquivalent:"").submenu = visibility
         }
         list.addItem(.separator())
         add(tr("Настроить панель…","Dock Settings…")) { [weak self] in

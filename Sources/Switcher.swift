@@ -8,6 +8,8 @@ final class Switcher {
     let keyboard = Keyboard()
     let dock:DockWatcher
     let appDock = AppDock()
+    var systemDock:SystemDock?
+    var replacesSystemDock:Bool { systemDock?.replaced == true }
     private var dockCycle = AppDockCycle()
     private var escapeMonitor: Any?
     let observer = FocusObserver()
@@ -143,7 +145,7 @@ final class Switcher {
             me.refreshHistory()
             me.appDock.refresh()
             if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                app.bundleIdentifier == "com.apple.dock", me.isRunning, me.prefs.value.dock.enabled,
+                app.bundleIdentifier == "com.apple.dock", me.isRunning, !me.replacesSystemDock, me.prefs.value.dock.enabled,
                 Access.allowed("com.apple.dock") { me.dock.start(me) }
         }
         for name in [NSWorkspace.didHideApplicationNotification,NSWorkspace.didUnhideApplicationNotification] {
@@ -168,7 +170,7 @@ final class Switcher {
         prefs.changed = { [weak self] in self?.configure() }
         prefs.dockChanged = { [weak self] prior in
             guard let self else { return }
-            if self.appDock.hosts.isEmpty == self.appDock.enabled { self.configure() }
+            if prior.enabled != self.prefs.appDock.enabled || self.appDock.hosts.isEmpty == self.appDock.enabled { self.configure() }
             else { self.appDock.settingsChanged(from:prior) }
         }
         configure()
@@ -184,6 +186,7 @@ final class Switcher {
 
     func stop() {
         paused = true
+        systemDock?.restoreOnExit()
         configure()
         watched.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         DistributedNotificationCenter.default().removeObserver(self)
@@ -201,6 +204,11 @@ final class Switcher {
         else { pins.restrict(to:settings) }
         picker.thumbnails.memory.configure(settings:settings,running:isRunning)
         appDock.configure(self)
+        // Sleep and lock only suspend the panel. Keep its ownership across
+        // those transitions, but release on pause, exit, reset or disable.
+        if paused || !settings.onboarded || !prefs.appDock.enabled || !prefs.appDock.hideSystemDock {
+            systemDock?.setHidden(false)
+        }
         let dockEnabled = isRunning && (appDock.enabled || (settings.dock.enabled && Access.allowed("com.apple.dock")))
         if dockEnabled {
             dock.start(self)
@@ -245,7 +253,7 @@ final class Switcher {
             app.activationPolicy == .regular, Access.allowed(bundle) else { observer.stop();return }
         if (prefs.value.allows(.keyboard,bundle) && keyboard.enabled) ||
            (appDock.enabled && prefs.value.allowsDockClick(bundle)) ||
-           (prefs.value.allows(.dock,bundle) && Access.allowed("com.apple.dock")) {
+           (!replacesSystemDock && prefs.value.allows(.dock,bundle) && Access.allowed("com.apple.dock")) {
             if observer.pid != app.processIdentifier {
                 observer.attach(app)
             }

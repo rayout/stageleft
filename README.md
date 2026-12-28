@@ -2,14 +2,14 @@
 
 Preview an app’s windows in the Dock and switch between them with the keyboard.
 
-[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.3.2) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
+[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.3.3) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
 
 ![Three sample windows in the StageLeft picker above the Dock](docs/assets/previews.jpg)
 
 ## Get started
 
-1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.3.2/StageLeft-0.3.2-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.3.2/StageLeft-0.3.2-universal.zip). Move StageLeft to Applications and open it.
-2. Enable the Dock, keyboard switching or both. Choose **Set up access…** to let StageLeft read and focus windows through Accessibility. Where macOS offers access per app, include the apps you want to switch and the system Dock for hover.
+1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.3.3/StageLeft-0.3.3-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.3.3/StageLeft-0.3.3-universal.zip). Move StageLeft to Applications and open it.
+2. Enable the Dock, keyboard switching or both. Choose **Set up access…** to let StageLeft read and focus windows through Accessibility. Where macOS offers access per app, include the apps you want to switch. Add the system Dock only if you use previews on it.
 3. Choose “Titles only” during setup to switch windows without Screen Recording. Allow Screen Recording for previews. Return to StageLeft and check access. If macOS asks you to relaunch the app, open the same copy again.
 
 The download targets macOS 14 or later and includes Apple silicon and Intel binaries. StageLeft is self-signed and hasn’t been notarized by Apple. macOS may block it or ask for access again after an update. You can also [build it locally](#build-from-source).
@@ -18,13 +18,19 @@ StageLeft follows your macOS language by default. To switch instantly, choose En
 
 ## App Dock
 
-Turn on the optional App Dock in **Settings → App Dock**. Pin apps, hold <kbd>⌥</kbd> and drag one icon onto another to group them, or click the grid to open [Apsio](https://rayout.github.io/apsio/?lang=en) if it’s installed.
+App Dock now hides the macOS Dock by default. To keep both, turn off **Hide the macOS Dock** in **Settings → App Dock → General**.
+
+The macOS Dock briefly restarts to apply the change. Pause StageLeft, quit it, or turn off App Dock to restore your previous settings.
+
+Right-click the grid to choose when the panel stays visible. In full screen, moving the pointer to the edge now brings it back reliably.
+
+Pin apps, hold <kbd>⌥</kbd> and drag one icon onto another to group them, or click the grid to open [Apsio](https://rayout.github.io/apsio/?lang=en) if it’s installed.
 
 Try different styles and hover effects in a live preview. Choose what a click does for each app.
 
 Drag a file onto a window preview to bring that window forward, then drop the file into it.
 
-<img src="docs/assets/app-dock.png" width="600" alt="StageLeft App Dock settings with a live preview, window counts and the Wave hover effect.">
+<img src="docs/assets/app-dock.png" width="600" alt="StageLeft App Dock settings with Hide the macOS Dock, screen edge, alignment and visibility.">
 
 ## Pick a window
 

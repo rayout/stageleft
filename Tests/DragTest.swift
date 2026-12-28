@@ -220,7 +220,7 @@ import UniformTypeIdentifiers
         let frame = Displays.flip(screen.frame)
         if edge {
             guard let host = bar?.hosts.first,!host.window.isVisible else { print("Expected hidden bar");return false }
-            let zone = Displays.flip(host.layout.revealZone(in:screen.visibleFrame))
+            let zone = Displays.flip(host.layout.revealZone)
             post(.leftMouseDragged,center(zone))
             for _ in 0..<18 where !host.window.isVisible { await pause(40) }
             guard host.window.isVisible else { print("Hidden bar failed to appear");return false }
@@ -304,6 +304,66 @@ import UniformTypeIdentifiers
         return delivered
     }
 
+    // Optional live regression check. An empty visibleFrame inset alone
+    // doesn't prove the system Dock will stay hidden at the screen edge.
+    @MainActor static func checkDockHover() {
+        guard let screen = NSScreen.screens.first,
+              let dock = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first,
+              let app = NSRunningApplication.runningApplications(withBundleIdentifier:"io.github.rayout.stageleft").first,
+              let saved = CGEvent(source:nil)?.location,CGPreflightPostEventAccess()
+        else { print("Needs StageLeft, macOS Dock and event access");exit(2) }
+        // The system Dock can own one display-sized compositor window.
+        // Its AX list, in contrast, moves fully offscreen when hidden.
+        guard Access.allowed("com.apple.dock"),
+              let list = Access.element(dock.processIdentifier).children.first(where:{ $0.role == kAXListRole }),
+              list.rect != nil else { print("Needs the macOS Dock accessibility list");exit(2) }
+        let frame = Displays.flip(screen.frame)
+        let name = UserDefaults(suiteName:"com.apple.dock")?.string(forKey:"orientation") ?? "bottom"
+        let edge = Edge(rawValue:name) ?? .bottom
+        let vertical = edge != .bottom
+        func panel(_ options:CGWindowListOption) -> CGRect? {
+            let windows = CGWindowListCopyWindowInfo(options,kCGNullWindowID) as? [[String:Any]] ?? []
+            for window in windows {
+                guard window[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier,
+                      window[kCGWindowLayer as String] as? Int == NSWindow.Level.statusBar.rawValue,
+                      let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                      let box = CGRect(dictionaryRepresentation:bounds),frame.intersects(box),
+                      (vertical ? box.height:box.width) > 100,(vertical ? box.width:box.height) < 225,
+                      (vertical ? box.width:box.height) > 5 else { continue }
+                let gap = vertical ? (edge == .left ? box.minX-frame.minX:frame.maxX-box.maxX):frame.maxY-box.maxY
+                if gap >= 0,gap < 50 { return box }
+            }
+            return nil
+        }
+        let kinds:[CGEventType] = [.mouseMoved,.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel]
+        guard let target = panel(.optionAll),
+              (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool != true,
+              NSEvent.pressedMouseButtons == 0,
+              kinds.allSatisfy({ CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0) > 5 })
+        else { print("Needs matching edges and idle unlocked screen");exit(2) }
+        let point = vertical ? CGPoint(x:edge == .left ? frame.minX:frame.maxX-1,y:target.midY.rounded()):
+            CGPoint(x:target.midX.rounded(),y:frame.maxY-1)
+        func stillAtEdge() -> Bool { NSEvent.pressedMouseButtons == 0 && CGEvent(source:nil)?.location == point }
+        post(.mouseMoved,point)
+        var native = 0,visible = 0,unreadable = 0
+        var maxOverlap:CGFloat = 0
+        for _ in 0..<32 {
+            RunLoop.current.run(until:Date(timeIntervalSinceNow:0.065))
+            guard stillAtEdge() else { print("Pointer moved, stopping");exit(2) }
+            if let bounds = list.rect {
+                let area = frame.intersection(bounds)
+                let overlap = vertical ? area.width:area.height
+                maxOverlap = max(maxOverlap,overlap)
+                if overlap > 1 { native += 1 }
+            } else { unreadable += 1 }
+            if panel(.optionOnScreenOnly) != nil { visible += 1 }
+        }
+        if stillAtEdge() { post(.mouseMoved,saved) }
+        print("Hover",edge.rawValue,"32 samples, native",native,"StageLeft",visible,
+              "max native overlap",maxOverlap,"unreadable",unreadable)
+        guard !dock.isTerminated,!app.isTerminated,unreadable == 0,native == 0,visible >= 12 else { exit(3) }
+    }
+
     @MainActor static func main() throws {
         if Bundle.main.bundleIdentifier == identifier { _ = NSApplication.shared; fixture();return }
         gestures()
@@ -316,6 +376,7 @@ import UniformTypeIdentifiers
         guard !pinApp || (CommandLine.arguments.contains("--app-dock") && document.pathExtension == "app") else { exit(2) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        if CommandLine.arguments.contains("--dock-hover") { checkDockHover();return }
         guard let original = NSWorkspace.shared.frontmostApplication, original.bundleIdentifier != "com.apple.loginwindow",
               Access.allowed("com.apple.dock"),Access.allowed(identifier),
               (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool != true,

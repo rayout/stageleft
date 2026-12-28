@@ -23,6 +23,13 @@ struct AppDockOptions: Codable, Equatable {
     // Keep 0.3.0 profiles intact and leave wheel gestures opt-in.
     private var gridButton:AppDockLauncher?
     private var scrollWindows:Bool?
+    // Older profiles have no override. The system Dock is only touched
+    // while the user has actually enabled the StageLeft Dock.
+    private var keepSystemDock:Bool?
+    var hideSystemDock:Bool {
+        get { keepSystemDock != true }
+        set { keepSystemDock = newValue ? nil:true }
+    }
     // Missing keys in a saved profile take the same values as a new install.
     private var surfaceChoice:Surface?
     private var indicatorChoice:Indicator?
@@ -250,6 +257,7 @@ enum AppDockItem:Hashable {
 // Account for the OS menu bar and the real Dock via visibleFrame on each display.
 struct AppDockLayout {
     let edge:Edge
+    let area:CGRect
     let launcherName:String
     let scrollEnabled:Bool
     let style:AppDockStyle
@@ -263,6 +271,7 @@ struct AppDockLayout {
     init(_ options:AppDockOptions,ids:[String],active:String?,area:CGRect,
          launcherName:String = tr("Приложения","Applications")) {
         edge = options.edge
+        self.area = area
         self.launcherName = launcherName
         scrollEnabled = options.scrollToCycle
         style = AppDockStyle(options)
@@ -338,7 +347,9 @@ struct AppDockLayout {
         cells.first { $0.item == item }?.rect.offsetBy(dx:frame.minX,dy:frame.minY)
     }
 
-    func revealZone(in area:CGRect) -> CGRect {
+    // Both the trigger and the panel must use the same usable display area.
+    // A cached NSScreen can still report the inset of the previous Dock.
+    var revealZone:CGRect {
         switch edge {
         case .left: return CGRect(x:area.minX,y:frame.minY,width:5,height:frame.height)
         case .right: return CGRect(x:area.maxX-5,y:frame.minY,width:5,height:frame.height)
@@ -347,8 +358,8 @@ struct AppDockLayout {
     }
 
     // A nonzero edge inset must never leave a dead strip on the way in.
-    func keepsOpen(_ point:CGPoint,in area:CGRect) -> Bool {
-        frame.union(revealZone(in:area)).insetBy(dx:-10,dy:-10).contains(point)
+    func keepsOpen(_ point:CGPoint) -> Bool {
+        frame.union(revealZone).insetBy(dx:-10,dy:-10).contains(point)
     }
 
     // Return the identifier that should follow the dragged icon. Hidden,

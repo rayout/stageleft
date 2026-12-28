@@ -97,6 +97,12 @@ extension SettingsView {
 
     @ViewBuilder private var dockPlacement:some View {
         block {
+            let system = tr("Скрывать Dock macOS","Hide the macOS Dock")
+            row(system,tr("Dock перезапустится. При отключении панели, паузе или выходе вернутся прежние настройки.",
+                          "The Dock restarts when this changes. Turn off the panel, pause or quit StageLeft to restore your Dock settings."),symbol:"dock.arrow.down.rectangle") {
+                toggle($prefs.appDock.hideSystemDock,name:system)
+            }
+            rule()
             let edge = tr("Край экрана","Screen edge")
             row(edge,symbol:"display") {
                 Picker(edge,selection:$prefs.appDock.edge) {

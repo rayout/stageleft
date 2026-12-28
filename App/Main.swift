@@ -24,6 +24,7 @@ enum StageLeft {
     private var windowCommands: Any?
     private var localeObserver: NSObjectProtocol?
     private weak var visibleMenu: NSMenu?
+    private var termination: DispatchSourceSignal?
 
     private func installMainMenu() {
         let main = NSMenu()
@@ -88,6 +89,14 @@ enum StageLeft {
             self?.updateStatusIcon()
             self?.visibleMenu?.update()
         }
+        // A normal SIGTERM during an update must run the same cleanup
+        // as Quit. AppKit and preferences cannot run in a signal handler.
+        signal(SIGTERM,SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main)
+        source.setEventHandler { NSApp.terminate(nil) }
+        source.resume()
+        termination = source
+        settings.connectSystemDock(SystemDock(defaults:prefs.defaults))
         settings.start()
         updateStatusIcon()
         settings.updates.start()
@@ -166,7 +175,9 @@ enum StageLeft {
             }
             else if !access.hasWindowTarget { item(tr("Нужен доступ к окнам","Window access needed")) }
             else {
-                if v.dock.enabled {
+                if settings.engine.replacesSystemDock {
+                    item(tr("Панель StageLeft включена","StageLeft Dock enabled"))
+                } else if v.dock.enabled {
                     switch access.dock {
                     case .allowed: item(tr("Dock включён","Dock enabled"))
                     case .unavailable: item(tr("Dock не отвечает","Dock is not responding"))
@@ -261,6 +272,8 @@ enum StageLeft {
         if let localeObserver { NotificationCenter.default.removeObserver(localeObserver) }
         settings.stopRecording()
         settings.engine.stop()
+        termination?.cancel()
+        signal(SIGTERM,SIG_DFL)
         if let status { NSStatusBar.system.removeStatusItem(status) }
     }
 }

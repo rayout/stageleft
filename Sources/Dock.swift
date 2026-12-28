@@ -172,7 +172,9 @@ final class DockWatcher {
         var mask: NSEvent.EventTypeMask = [.mouseMoved,.leftMouseDragged,.otherMouseDragged,.rightMouseDragged,.scrollWheel]
         if switcher.prefs.value.dock.enabled && switcher.prefs.value.dragFiles != false {
             mask.formUnion([.leftMouseDown,.leftMouseUp])
-            dockPID = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier
+            if !switcher.replacesSystemDock {
+                dockPID = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first?.processIdentifier
+            }
         }
         if let m = NSEvent.addGlobalMonitorForEvents(matching:mask,handler:{ [weak self] event in self?.handle(event) }) {
             monitors.append(m)
@@ -315,7 +317,7 @@ final class DockWatcher {
                 clear()
                 // Some Dock reordering events have no destination PID.
                 // A gesture that began on an icon belongs to the Dock.
-                if let origin = file.origin,let screen = NSScreen.screens.first(where:{ $0.frame.contains(origin) }),
+                if !s.replacesSystemDock,let origin = file.origin,let screen = NSScreen.screens.first(where:{ $0.frame.contains(origin) }),
                    DockGeometry.edge(at:origin,in:screen.frame) != nil,
                    DockItem.hit(at:Displays.flip(CGRect(origin:origin,size:.zero)).origin) != nil {
                     endFile()
@@ -349,7 +351,7 @@ final class DockWatcher {
             else { leave() }
             return
         }
-        guard let screen = Displays.pointer, DockGeometry.edge(at:point,in:screen.frame) != nil else {
+        guard !s.replacesSystemDock,let screen = Displays.pointer, DockGeometry.edge(at:point,in:screen.frame) != nil else {
             leave()
             if !file.tracking { timer?.invalidate();timer = nil }
             return
@@ -364,7 +366,8 @@ final class DockWatcher {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.checking = false
-                guard stamp == self.generation, self.switcher?.keyboardBusy == false, self.buttonsAllowed else { return }
+                guard stamp == self.generation, self.switcher?.keyboardBusy == false,
+                      self.switcher?.replacesSystemDock == false, self.buttonsAllowed else { return }
                 // AX replies can arrive after the pointer has crossed the gap.
                 guard !self.keepPicker(at:NSEvent.mouseLocation),
                       self.switcher?.appDock.contains(NSEvent.mouseLocation) != true else { return }

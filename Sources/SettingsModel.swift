@@ -40,6 +40,7 @@ struct AccessState: Equatable {
     var images = false
     var keyboard = false
     var otherTarget = false
+    var replacesSystemDock = false
 
     // macOS can allow a keyboard filter while every window target still
     // requires a separate consent. The global trust bit is not sufficient.
@@ -53,7 +54,7 @@ struct AccessState: Equatable {
         guard options.keyboard.enabled || options.dock.enabled else { return [] }
         var result = [String]()
         if !hasWindowTarget { result.append("com.apple.finder") }
-        if options.dock.enabled && dock != .allowed { result.append("com.apple.dock") }
+        if options.dock.enabled && !replacesSystemDock && dock != .allowed { result.append("com.apple.dock") }
         return result
     }
 
@@ -82,21 +83,22 @@ struct AccessState: Equatable {
         guard options.keyboard.enabled || options.dock.enabled else { return .disabled }
         guard hasWindowTarget else { return .needsAccess }
         let keys = options.keyboard.enabled && (keyboard || !options.onboarded)
-        let hover = options.dock.enabled && dock == .allowed
+        let hover = options.dock.enabled && (replacesSystemDock || dock == .allowed)
         guard keys || hover else { return .needsAccess }
         if keys != options.keyboard.enabled || hover != options.dock.enabled { return .partial }
         return .ready
     }
 
-    static func read(for options:Options) -> Self {
+    static func read(for options:Options,replacesSystemDock:Bool = false) -> Self {
         guard options.dock.enabled || options.keyboard.enabled else { return Self() }
         let control = AXIsProcessTrusted()
-        var state = Self(control:control,images:options.requestsImages && CGPreflightScreenCaptureAccess())
+        var state = Self(control:control,images:options.requestsImages && CGPreflightScreenCaptureAccess(),
+                         replacesSystemDock:replacesSystemDock)
         guard control else { return state }
         if #available(macOS 27.3, *) {
             state.full = Access.allowed(kAXTrustedCheckTargetAllApplications as String)
         } else { state.full = control }
-        if options.dock.enabled { state.dock = Access.readiness("com.apple.dock") }
+        if options.dock.enabled && !replacesSystemDock { state.dock = Access.readiness("com.apple.dock") }
         guard !state.full else { return state }
         state.finder = Access.readiness("com.apple.finder")
         guard !state.hasWindowTarget else { return state }
@@ -155,6 +157,12 @@ final class SettingsModel: ObservableObject {
         updates.markSeen()
     }
 
+    func connectSystemDock(_ dock:SystemDock) {
+        engine.systemDock = dock
+        dock.failed = { [weak self] problem in self?.engine.notice(problem) }
+        dock.changed = { [weak self] in self?.refresh() }
+    }
+
     func start() {
         engine.start()
         prefs.changed = { [weak self] in self?.changed() }
@@ -182,6 +190,7 @@ final class SettingsModel: ObservableObject {
         }
         login = SMAppService.mainApp.status
         let options = prefs.value
+        let replacesSystemDock = engine.replacesSystemDock
         checkedDock = options.dock.enabled
         checkedKeyboard = options.keyboard.enabled
         checkedImages = options.requestsImages
@@ -189,7 +198,7 @@ final class SettingsModel: ObservableObject {
         let token = revision
         // Never block the key filter or the menu on a target's AX response.
         checks.async { [weak self] in
-            let result = AccessState.read(for:options)
+            let result = AccessState.read(for:options,replacesSystemDock:replacesSystemDock)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.revision == token else { return }
                 var state = result
