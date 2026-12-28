@@ -4,6 +4,7 @@ import SwiftUI
 @main
 enum StageLeft {
     @MainActor static func main() {
+        Diagnostics.start()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
@@ -16,6 +17,8 @@ enum StageLeft {
     private let prefs = Preferences()
     private lazy var settings = SettingsModel(prefs)
     private var status: NSStatusItem!
+    private var started = false
+    private var shuttingDown = false
     private var window: NSWindow?
     private var lastPause: Bool?
     private var lastUnread: Bool?
@@ -38,13 +41,34 @@ enum StageLeft {
         NSApp.mainMenu = main
     }
 
-    func applicationDidFinishLaunching(_ notification:Notification) {
+    private func installStatus() {
+        if let status { NSStatusBar.system.removeStatusItem(status) }
         status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        // Make the application discoverable before starting AX observers,
+        // refreshing thumbnails or applying the system Dock settings.
+        status.button?.image = Brand.menuIcon(paused:false)
         status.button?.setAccessibilityLabel("StageLeft")
+        status.button?.toolTip = "StageLeft"
+        lastPause = nil
+        lastUnread = nil
         let menu = NSMenu(title:"StageLeft")
         menu.delegate = self
         status.menu = menu
+        Diagnostics.current?.record(.menuCreated)
+    }
+
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        Diagnostics.current?.record(.appKit)
+        installStatus()
         installMainMenu()
+        settings.restoreMenu = { [weak self] in
+            guard let self else { return }
+            Diagnostics.current?.record(.menuRestored)
+            self.installStatus()
+            self.status.isVisible = true
+            self.updateStatusIcon()
+            self.scheduleMenuCheck()
+        }
         prefs.languageChanged = { [weak self] in
             guard let self else { return }
             self.installMainMenu()
@@ -96,24 +120,67 @@ enum StageLeft {
         source.setEventHandler { NSApp.terminate(nil) }
         source.resume()
         termination = source
-        settings.connectSystemDock(SystemDock(defaults:prefs.defaults))
-        settings.start()
+        let support = Bundle.main.object(forInfoDictionaryKey:"StageLeftShowDiagnostics") as? Bool == true
+        if !prefs.value.onboarded || support {
+            showSettings()
+        }
+        scheduleMenuCheck()
+        // Let AppKit display the status item and any requested window before
+        // querying login services, other applications or the system Dock.
+        DispatchQueue.main.asyncAfter(deadline:.now()+(support ? 0.4:0.04)) { [weak self] in
+            guard let self,!self.shuttingDown else { return }
+            Diagnostics.current?.record(.startingTools)
+            self.settings.connectSystemDock(SystemDock(defaults:self.prefs.defaults))
+            self.settings.start()
+            self.started = true
+            self.updateStatusIcon()
+            Diagnostics.current?.record(.startingUpdates)
+            self.settings.updates.start()
+            Diagnostics.current?.record(.ready)
+        }
+    }
+
+    private func scheduleMenuCheck() {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.8) { [weak self] in
+            self?.checkStatus()
+        }
+    }
+
+    private func checkStatus() {
+        // A system menu bar rebuild may discard the button. Recreate only
+        // a missing control, respecting macOS visibility and item placement.
+        guard !shuttingDown,status != nil else { return }
+        if status.button == nil && status.isVisible {
+            Diagnostics.current?.record(.menuRetry)
+            installStatus()
+        }
         updateStatusIcon()
-        settings.updates.start()
-        if !prefs.value.onboarded { showSettings() }
+        let state:Diagnostics.Event
+        if !status.isVisible { state = .menuHidden }
+        else if let button = status.button,button.image != nil {
+            // isVisible alone is also true for an obscured status item.
+            if let window = button.window,!button.bounds.isEmpty,
+               NSScreen.screens.contains(where:{ $0.frame.intersects(window.convertToScreen(button.convert(button.bounds,to:nil))) }) {
+                state = .menuReady
+            } else { state = .menuOutside }
+        } else { state = .menuMissing }
+        let issue = state == .menuReady ? nil:state
+        if settings.menuIssue != issue { settings.menuIssue = issue }
+        Diagnostics.current?.record(state)
     }
 
     private func updateStatusIcon() {
+        guard let button = status.button else { return }
         let unread = settings.updates.unread
-        if lastPause != settings.paused || lastUnread != unread {
-            status.button?.image = Brand.menuIcon(paused:settings.paused,unread:unread)
+        if button.image == nil || lastPause != settings.paused || lastUnread != unread {
+            button.image = Brand.menuIcon(paused:settings.paused,unread:unread)
             lastPause = settings.paused
             lastUnread = unread
         }
         let title = unread ? tr("StageLeft, доступно обновление","StageLeft, update available"):"StageLeft"
-        status.button?.setAccessibilityLabel(title)
+        button.setAccessibilityLabel(title)
         let summary = unread ? settings.updates.notes?.localized.summary:nil
-        status.button?.toolTip = settings.message.isEmpty ? [title,summary].compactMap { $0 }.joined(separator:"\n"):settings.message
+        button.toolTip = settings.message.isEmpty ? [title,summary].compactMap { $0 }.joined(separator:"\n"):settings.message
     }
 
     private func updateStatus() {
@@ -208,6 +275,12 @@ enum StageLeft {
             }
         }
         item(tr("Настройки…","Settings…"),#selector(showSettings),key:",")
+        let diagnostics = NSMenu()
+        diagnostics.addItem(withTitle:tr("Скопировать диагностику","Copy Diagnostics"),
+                            action:#selector(copyDiagnostics),keyEquivalent:"").target = self
+        diagnostics.addItem(withTitle:tr("Показать журнал в Finder","Show Log in Finder"),
+                            action:#selector(revealDiagnostics),keyEquivalent:"").target = self
+        menu.addItem(withTitle:tr("Диагностика","Diagnostics"),action:nil,keyEquivalent:"").submenu = diagnostics
         if prefs.value.onboarded {
             item(tr("Панель StageLeft","StageLeft Dock"),#selector(toggleAppDock))
             menu.items.last?.state = prefs.appDock.enabled ? .on:.off
@@ -217,6 +290,8 @@ enum StageLeft {
         item(tr("Завершить StageLeft","Quit StageLeft"),#selector(quit),key:"q")
     }
 
+    @objc private func copyDiagnostics() { settings.copyDiagnostics() }
+    @objc private func revealDiagnostics() { Diagnostics.current?.showInFinder() }
     @objc private func pause() { settings.togglePause() }
     @objc private func toggleAppDock() { prefs.appDock.enabled.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -237,6 +312,7 @@ enum StageLeft {
             window.titleVisibility = .hidden
             window.toolbarStyle = .unifiedCompact
             window.isReleasedWhenClosed = false
+            window.collectionBehavior.insert(.moveToActiveSpace)
             window.minSize = CGSize(width:min(rect.width,790),height:min(rect.height,555))
             window.isMovableByWindowBackground = true
             window.delegate = self
@@ -247,13 +323,25 @@ enum StageLeft {
             settings.window = window
             self.window = window
         }
-        settings.refresh(retry:true)
+        if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate()
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
+        if window?.isKeyWindow != true { window?.orderFrontRegardless() }
+        if window?.isVisible == true { Diagnostics.current?.record(.settingsShown) }
+        if started {
+            DispatchQueue.main.async { [weak self] in
+                guard let self,!self.shuttingDown,self.window?.isVisible == true else { return }
+                self.settings.refresh(retry:true)
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification:Notification) {
-        if window?.isVisible == true { settings.refresh(retry:true) }
+        if started,window?.isVisible == true { settings.refresh(retry:true) }
+    }
+    func applicationDidChangeScreenParameters(_ notification:Notification) {
+        if status != nil { checkStatus() }
     }
     func windowDidBecomeKey(_ notification:Notification) {
         settings.acknowledgeUpdateIfVisible()
@@ -262,12 +350,16 @@ enum StageLeft {
         settings.stopRecording()
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool {
+        Diagnostics.current?.record(.reopened)
+        checkStatus()
+        if settings.menuIssue != nil { settings.page = .general }
         showSettings()
-        return true
+        return false
     }
     func windowWillClose(_ notification:Notification) { settings.stopRecording() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification:Notification) {
+        shuttingDown = true
         if let windowCommands { NSEvent.removeMonitor(windowCommands) }
         if let localeObserver { NotificationCenter.default.removeObserver(localeObserver) }
         settings.stopRecording()
@@ -275,5 +367,6 @@ enum StageLeft {
         termination?.cancel()
         signal(SIGTERM,SIG_DFL)
         if let status { NSStatusBar.system.removeStatusItem(status) }
+        Diagnostics.current?.finish()
     }
 }

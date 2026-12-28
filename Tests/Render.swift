@@ -190,6 +190,16 @@ struct Render {
             options.theme = theme
             prefs.value = options
             let prefix = theme.rawValue+"-"
+            if args.contains("--diagnostics") {
+                settings.page = .general
+                settings.access = .init(control:false,dock:.refused,full:false,images:false,keyboard:false)
+                try save(SettingsView(model:settings,prefs:prefs),790,660,prefix+"welcome")
+                options.onboarded = true
+                prefs.value = options
+                settings.menuIssue = dark ? .menuHidden:nil
+                try save(SettingsView(model:settings,prefs:prefs),790,1020,prefix+"general")
+                continue
+            }
             if args.contains("--app-dock") {
                 options.onboarded = true
                 options.excluded["com.apple.Notes"] = [.dock]
@@ -210,8 +220,10 @@ struct Render {
                     if part == .actions {
                         bar.surface = .solid
                         bar.indicator = .line
+                        bar.numberKeys = .optionCommand
                         bar.setClick(.focusOrPreviews,for:"com.apple.finder")
                     }
+                    if part == .apps { _ = bar.pinFolder(URL(fileURLWithPath:"/Sample/Projects",isDirectory:true)) }
                     settings.dockSection = part
                     prefs.appDock = bar
                     try save(SettingsView(model:settings,prefs:prefs),790,740,prefix+part.rawValue)

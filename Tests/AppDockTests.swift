@@ -86,7 +86,37 @@ import AppKit
         print("System Dock: restoration, custom values, external changes, failure, relaunch and permissions passed")
     }
 
-    static func main() {
+    // On-demand live comparison. Only classifications, no user titles,
+    // identifiers, paths or captures. Never activate any of the applications.
+    @MainActor static func counts() {
+        let targets = ["com.apple.finder","org.mozilla.thunderbird","com.google.chrome","com.apple.mail"]
+        for app in NSWorkspace.shared.runningApplications {
+            guard app.activationPolicy == .regular,let id = app.bundleIdentifier,
+                  targets.contains(id) || id.lowercased().contains("yandex"),
+                  !app.isTerminated,Access.allowed(id) else { continue }
+            let ax = Access.element(app.processIdentifier)
+            let windows = ax.windows
+            let commands = WindowMenu.items(of:ax,requireTitle:false)
+            let activity = AppDockActivity.read(app)
+            let catalog = Catalog()
+            let rows = catalog.queue.sync { catalog.scan(app,forPicker:.list).windows }
+            print(app.localizedName ?? "App","count",activity?.count ?? -1,"AX",windows.count,
+                  "menu",commands.count,"titled",commands.filter { !$0.name.isEmpty }.count,
+                  "cards",rows.count,"selectable",rows.filter(\.selectable).count,
+                  "other space",rows.filter(\.isOtherSpace).count)
+            for (i,w) in windows.enumerated() {
+                let buttons = [kAXCloseButtonAttribute,kAXMinimizeButtonAttribute,kAXZoomButtonAttribute]
+                    .map { w.child($0) != nil }
+                print(i,w.subrole,"empty",w.name.isEmpty,"menu",commands.contains { w.name == $0.name },
+                      "main",w.read(kAXMainAttribute,as:Bool.self) == true,"focused",w.matches(ax.focused),
+                      "min",w.minimized,"buttons",buttons,"size",w.rect?.size ?? .zero,
+                      "duplicate",windows.prefix(i).contains { $0.matches(w) })
+            }
+        }
+    }
+
+    @MainActor static func main() {
+        if CommandLine.arguments.contains("--counts") { counts();return }
         var config = AppDockOptions()
         precondition(config.hideSystemDock)
         precondition(!config.enabled && config.edge == .bottom && config.click == .cycle)
@@ -167,6 +197,72 @@ import AppKit
         precondition(migrated.groups.isEmpty && migrated.indicator == .dots && migrated.zoom == .wave)
         precondition(migrated.gap == 8 && migrated.revealDelay == 110 && migrated.hideDelay == 360)
         precondition(migrated.middleClick == .choose && migrated.surface == .glass && migrated.alignment == .middle)
+        precondition(migrated.favoriteOrder == [.app(a)] && migrated.folders.isEmpty)
+        precondition(migrated.numberKeys == .off)
+        precondition(DockNumberKeys.codes == [18,19,20,21,23,22,26,28,25])
+        precondition(Set(DockNumberKeys.allCases.map(\.carbon)).count == DockNumberKeys.allCases.count)
+        func checkPinOrder() {
+            var bar = AppDockOptions()
+            bar.pinned = [a,b,c,d]
+            bar.numberKeys = .controlCommand
+            bar.makeGroup([a,b])
+            let pair = bar.groups[0].id
+            let groupItem = AppDockItem.group(pair)
+            let path = URL(fileURLWithPath:"/tmp/StageLeft-Project",isDirectory:true)
+            let folder = bar.pinFolder(path)!
+            precondition(bar.pinFolder(path) == folder && bar.folders.count == 1)
+            precondition(bar.pinFolder(URL(string:"https://example.org/")!) == nil)
+            bar.place([groupItem],before:.app(d))
+            bar.place([folder],before:groupItem)
+            precondition(bar.favoriteOrder == [.app(c),folder,groupItem,.app(d)])
+            bar.moveMember(a,of:pair,to:1)
+            precondition(bar.groups[0].apps == [b,a])
+            prefs.appDock = bar
+            precondition(Preferences(defaults:defaults).appDock == bar)
+            let mixed = bar.displayOrder([c,d,"tmp.1","tmp.2"],inlineAfter:[.app(d):"tmp.1"])
+            precondition(mixed == [.app(c),folder,groupItem,.app("tmp.1"),.app(d),.app("tmp.2")])
+            for edge in Edge.allCases {
+                bar.edge = edge
+                let layout = AppDockLayout(bar,ids:[c,d,"tmp.1","tmp.2"],active:nil,area:CGRect(x:-190,y:83,width:1200,height:940))
+                precondition(layout.numberedApps == [c,d,"tmp.1","tmp.2"])
+                func slot(_ id:String,moving:AppDockItem,offset:CGFloat) -> AppDockSlot {
+                    let box = layout.rect(for:.app(id))!
+                    let p = CGPoint(x:box.midX+offset,y:box.midY-offset)
+                    return layout.slot(at:p,removing:moving)!
+                }
+                let pin = slot(c,moving:.app("tmp.1"),offset:-4)
+                precondition(pin.inFavorites && pin.before == .app(c))
+                let drag = slot("tmp.1",moving:.app("tmp.2"),offset:-4)
+                precondition(!drag.inFavorites && drag.nextRunning == "tmp.1")
+                let drop = slot("tmp.2",moving:folder,offset:-4)
+                precondition(!drop.inFavorites && drop.afterRunning == "tmp.1" && drop.nextRunning == "tmp.2")
+                precondition(layout.slot(at:CGPoint(x:-10000,y:20)) == nil)
+            }
+            bar.detach(a)
+            precondition(bar.groups.isEmpty && bar.favoriteOrder == [.app(c),folder,.app(b),.app(a),.app(d)])
+            bar.unpin(b)
+            bar.savedOrder = (bar.savedOrder ?? []) + [.trash,.launcher,.group(pair),.app(c)]
+            bar.normalize()
+            precondition(bar.favoriteOrder == [.app(c),folder,.app(a),.app(d)])
+            bar.removeFolder(bar.folders[0].id)
+            precondition(bar.individualPins == [c,a,d])
+        }
+        checkPinOrder()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("StageLeft-Grid-\(UUID())")
+        try! FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:directory) }
+        precondition(AppDockFolderPage.read(directory)?.files == [])
+        for name in [".private","2.txt","1.txt","10.txt"] {
+            try! Data().write(to:directory.appendingPathComponent(name))
+        }
+        let sub = directory.appendingPathComponent("nested")
+        try! FileManager.default.createDirectory(at:sub,withIntermediateDirectories:false)
+        try! Data().write(to:sub.appendingPathComponent("deeper.txt"))
+        precondition(AppDockFolderPage.read(directory)?.files.map(\.lastPathComponent) == ["1.txt","2.txt","10.txt","nested"])
+        precondition(AppDockFolderPage.read(directory.appendingPathComponent("missing")) == nil)
+        for i in 1...25 { try! Data().write(to:directory.appendingPathComponent("more-\(i)")) }
+        let page = AppDockFolderPage.read(directory)
+        precondition(page?.more == true && page?.files.count == AppDockFolderPage.limit)
         var grouped = AppDockOptions()
         grouped.pin(a)
         grouped.pin(b)
@@ -315,9 +411,9 @@ import AppKit
                         }
                         if let first = config.pinned.first,let pinned = layout.rect(for:.app(first)),visible.first == first {
                             let insert = CGPoint(x:pinned.midX-5,y:pinned.midY+5)
-                            precondition(layout.insertBefore("test",at:insert,pins:config.pinned) == 0)
+                            precondition(layout.slot(at:insert)?.before == .app(first))
                         }
-                        precondition(layout.insertBefore(a,at:CGPoint(x:-9900,y:-9900),pins:config.pinned) == nil)
+                        precondition(layout.slot(at:CGPoint(x:-9900,y:-9900),removing:.app(a)) == nil)
                         let raw = CGRect(x:area.minX,y:1440-area.maxY,width:area.width,height:area.height)
                         precondition(AppDockActivity(count:1,focused:raw).obscures(layout.frame,on:area,primaryTop:1440))
                         precondition(!AppDockActivity(count:0).obscures(layout.frame,on:area,primaryTop:1440))

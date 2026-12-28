@@ -3,12 +3,50 @@ import AppKit
 @main
 struct PolicyTests {
     @MainActor static func main() throws {
+        try checkDiagnostics()
+        if CommandLine.arguments.contains("--diagnostics") { return }
         try checkPrivacy()
         checkLayouts()
         checkFilter()
         checkFilterEntry()
         print("Window privacy, migration, automatic layouts and local window search passed")
         if CommandLine.arguments.contains("--field") { checkNativeField() }
+    }
+
+    static func checkDiagnostics() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("StageLeftLog-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let file = folder.appendingPathComponent("StageLeft.log")
+        let now = Date()
+        let log = Diagnostics(file:file,now:now)
+        for _ in 0..<4 { log.record(.missedMotion) }
+        log.record(.captureMissing)
+        log.record(.captureAllowed)
+        log.record(.captureMissing)
+        let text = log.report()
+        let stored = try String(contentsOf:file,encoding:.utf8)
+        let attributes = try FileManager.default.attributesOfItem(atPath:file.path)
+        precondition(stored == text && attributes[.posixPermissions] as? Int == 0o600)
+        precondition(text.components(separatedBy:" missedMotion ").count == 2)
+        precondition(text.components(separatedBy:" captureMissing ").count == 3)
+        let altered = stored.replacingOccurrences(of:" · ",with:" · /private/DO-NOT-INCLUDE ")
+        try altered.write(to:file,atomically:true,encoding:.utf8)
+        let next = Diagnostics(file:file)
+        precondition(!next.report().contains("DO-NOT-INCLUDE") && next.report().contains(" interrupted "))
+        for i in 1...127 { next.record(.imageFailed,at:now.addingTimeInterval(Double(i)*62)) }
+        precondition(next.report().split(separator:"\n").count == 121)
+        let expired = Diagnostics(file:file,now:now.addingTimeInterval(9*86400))
+        precondition(!expired.report().contains(" imageFailed "))
+        let current = Diagnostics(file:file)
+        current.finish()
+        let clean = Diagnostics(file:file)
+        precondition(!clean.report().contains(" interrupted "))
+        if CommandLine.arguments.contains("--copy") {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            precondition(clean.copy(to:board) && board.string(forType:.string) == clean.report())
+        }
+        print("Diagnostics privacy, permissions, throttling, retention and relaunch passed")
     }
 
     static func checkPrivacy() throws {

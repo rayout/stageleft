@@ -1,7 +1,7 @@
 import AppKit
 
-// The launcher stores application identifiers only. Window titles, icons
-// and NSRunningApplication instances belong to the current session.
+// Only explicit shortcuts are persisted. Window titles, icons, running
+// applications and the order of temporary tiles belong to this session.
 struct AppDockOptions: Codable, Equatable {
     enum Visibility:String,Codable,CaseIterable { case smart, always, edge }
     enum Click:String,Codable,CaseIterable { case minimizeOrPreviews, focusOrPreviews, cycle }
@@ -40,6 +40,17 @@ struct AppDockOptions: Codable, Equatable {
     private var revealMilliseconds:Int?
     private var hideMilliseconds:Int?
     private var savedGroups:[AppDockGroup]?
+    private var savedFolders:[AppDockFolder]?
+    var savedOrder:[AppDockItem]?
+    private var savedNumbers:DockNumberKeys?
+    var numberKeys:DockNumberKeys {
+        get { savedNumbers ?? .off }
+        set { savedNumbers = newValue == .off ? nil:newValue }
+    }
+    var folders:[AppDockFolder] {
+        get { savedFolders ?? [] }
+        set { savedFolders = newValue.isEmpty ? nil:newValue }
+    }
     private var customClicks:[String:Click]?
     var clickApps:[String] { (customClicks ?? [:]).keys.sorted() }
     func override(for id:String) -> Click? { customClicks?[id] }
@@ -114,6 +125,7 @@ struct AppDockOptions: Codable, Equatable {
             self.customClicks = valid.isEmpty ? nil:customClicks.filter { valid.contains($0.key) }
         }
         normalizeGroups()
+        normalizeFavorites()
     }
 
     mutating func pin(_ id:String,at index:Int? = nil) {
@@ -122,6 +134,10 @@ struct AppDockOptions: Codable, Equatable {
         if pinned.contains(id) && index == nil { return }
         pinned.removeAll { $0 == id }
         pinned.insert(id,at:min(pinned.count,max(0,index ?? pinned.count)))
+        if index != nil,savedOrder != nil,group(for:id) == nil {
+            let next = pinned.drop(while:{ $0 != id }).dropFirst().first { group(for:$0) == nil }
+            place([.app(id)],before:next.map(AppDockItem.app))
+        }
     }
 
     mutating func hide(_ id:String) {
@@ -220,7 +236,7 @@ struct AppDockLaunchers {
 }
 
 enum AppDockGesture:Equatable {
-    case click, choose, scroll(Int), finder, hide
+    case click, choose, scroll(Int), finder, hide, number
     var scrolling:Bool { if case .scroll = self { return true };return false }
 }
 
@@ -245,11 +261,17 @@ struct AppDockScroll {
     }
 }
 
-enum AppDockItem:Hashable {
-    case launcher, app(String), group(UUID), more, downloads, trash
+enum AppDockItem:Hashable,Codable {
+    case launcher, app(String), group(UUID), folder(UUID), more, downloads, trash
     var identifier:String? {
         guard case .app(let id) = self else { return nil }
         return id
+    }
+    var movable:Bool {
+        switch self {
+        case .app,.group,.folder: return true
+        default: return false
+        }
     }
 }
 
@@ -263,13 +285,15 @@ struct AppDockLayout {
     let style:AppDockStyle
     let frame:CGRect
     let cells:[(item:AppDockItem,rect:CGRect)]
+    let favorites:Set<AppDockItem>
     let separators:[CGRect]
     let overflow:[AppDockItem]
     let iconSize:CGFloat
     var vertical:Bool { edge != .bottom }
+    var numberedApps:[String] { Array(cells.compactMap { $0.item.identifier }.prefix(9)) }
 
     init(_ options:AppDockOptions,ids:[String],active:String?,area:CGRect,
-         launcherName:String = tr("Приложения","Applications")) {
+         launcherName:String = tr("Приложения","Applications"),inlineAfter:[AppDockItem:String] = [:]) {
         edge = options.edge
         self.area = area
         self.launcherName = launcherName
@@ -278,14 +302,15 @@ struct AppDockLayout {
         let upright = edge != .bottom
         let extent = max(0,(upright ? area.height:area.width)-16)
         let breadth = max(0,(upright ? area.width:area.height)-16)
-        let favorites = Set(options.individualPins)
+        let shortcuts = Set(options.favoriteOrder)
+        favorites = shortcuts
         let tools = options.showFolders && extent >= 240
         let padding:CGFloat = 7
         let split:CGFloat = 11
         let reserved = 1 + (tools ? 2:0)
         let space = max(0,extent-2*padding-3*split)
         let capacity = max(0,Int(space/38)-reserved)
-        let items = options.groups.map { AppDockItem.group($0.id) } + ids.map(AppDockItem.app)
+        let items = options.displayOrder(ids,inlineAfter:inlineAfter)
         var visible = items
         if items.count > capacity {
             visible = Array(items.prefix(max(0,capacity-1)))
@@ -303,7 +328,7 @@ struct AppDockLayout {
         var breaks = Set<Int>()
         if rows.count > 1 { breaks.insert(1) }
         if tools { breaks.insert(rows.count-2) }
-        if let n = visible.firstIndex(where:{ $0.identifier.map { !favorites.contains($0) } ?? false }),n > 0 { breaks.insert(1+n) }
+        if let n = visible.firstIndex(where:{ !shortcuts.contains($0) }),n > 0 { breaks.insert(1+n) }
         let gaps = 2*padding + split*CGFloat(breaks.count)
         let side = max(1,min(CGFloat(options.size+8),floor((extent-gaps)/CGFloat(rows.count)),breadth-2*padding))
         iconSize = max(1,side-8)
@@ -362,15 +387,4 @@ struct AppDockLayout {
         frame.union(revealZone).insetBy(dx:-10,dy:-10).contains(point)
     }
 
-    // Return the identifier that should follow the dragged icon. Hidden,
-    // removed and overflowed pins retain their original relative positions.
-    func insertBefore(_ id:String,at point:CGPoint,pins:[String]) -> Int? {
-        guard frame.insetBy(dx:-10,dy:-10).contains(point) else { return nil }
-        let remaining = pins.filter { $0 != id }
-        for (item,rect) in cells {
-            guard let other = item.identifier,let index = remaining.firstIndex(of:other) else { continue }
-            if vertical ? point.y > frame.minY+rect.midY : point.x < frame.minX+rect.midX { return index }
-        }
-        return remaining.count
-    }
 }

@@ -9,6 +9,18 @@ struct AppDockActivity:Equatable {
     var focused:CGRect?
     var fullScreen = false
 
+    // Visibility on a Space change needs one window, not the Window menu
+    // and every open document of every other application.
+    static func focus(of app:NSRunningApplication) -> Self? {
+        guard !app.isTerminated,let id = app.bundleIdentifier,Access.allowed(id) else { return nil }
+        let ax = Access.element(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax,0.08)
+        guard let focus = ax.focused else { return nil }
+        let target = focus.role == kAXSheetRole ? focus.child(kAXParentAttribute):focus
+        guard let target,let rect = target.rect else { return nil }
+        return Self(focused:rect,fullScreen:target.read("AXFullScreen") ?? false)
+    }
+
     // nil means a temporary failure. An unsupported or denied list is a
     // successful unknown reading, and must not trigger repeated AX requests.
     static func read(_ app:NSRunningApplication) -> Self? {
@@ -29,8 +41,10 @@ struct AppDockActivity:Equatable {
         } else { return Self() }
         let focus = ax.focused
         let target = focus?.role == kAXSheetRole ? focus?.child(kAXParentAttribute):focus
+        var candidates = windows
+        if let target,!windows.contains(where:{ $0.matches(target) }) { candidates.append(target) }
         var entries = [AXUIElement]()
-        for window in windows {
+        for window in candidates {
             guard window.role == kAXWindowRole,!entries.contains(where:{ window.matches($0) }) else { continue }
             switch window.subrole {
             case kAXStandardWindowSubrole: break
@@ -41,13 +55,13 @@ struct AppDockActivity:Equatable {
                     main:window.read(kAXMainAttribute) ?? false,modal:window.read(kAXModalAttribute) ?? false,
                     controls:controls) else { continue }
             case kAXUnknownSubrole:
-                guard (window.rect?.width ?? 0) > 80 else { continue }
+                guard (window.rect?.width ?? 0) > 80,!window.name.isEmpty else { continue }
             default: continue
             }
             entries.append(window)
         }
         // On another Space an AppKit document may be present only in Window.
-        let menuCount = WindowMenu.items(of:ax,requireTitle:false).count
+        let menuCount = WindowMenu.items(of:ax).count
         let count = max(entries.count,menuCount)
         return Self(count:count,focused:target?.rect,fullScreen:target?.read("AXFullScreen") ?? false)
     }
@@ -85,10 +99,16 @@ final class AppDockWatch {
     private let queue:DispatchQueue
     private var observer:AXObserver?
     private var pending:DispatchWorkItem?
+    private var settlement:DispatchWorkItem?
     private var revision = 0
     private var stopped = false
     private(set) var activity = AppDockActivity()
     var changed:()->Void = {}
+
+    func updateFocus(_ measurement:AppDockActivity) {
+        activity.focused = measurement.focused
+        activity.fullScreen = measurement.fullScreen
+    }
 
     init(_ owner:NSRunningApplication,queue:DispatchQueue) {
         self.owner = owner
@@ -105,6 +125,7 @@ final class AppDockWatch {
                 let watch = Unmanaged<AppDockWatch>.fromOpaque(context).takeUnretainedValue()
                 let moved = name as String == kAXMovedNotification || name as String == kAXResizedNotification
                 if !moved || watch.owner.isActive { watch.refresh(after:moved ? 0.13:0.065) }
+                if !moved { watch.settle() }
             }
             let pid = app.processIdentifier
             if AXObserverCreate(pid,callback,&token) == .success,let token {
@@ -130,6 +151,31 @@ final class AppDockWatch {
         pending?.cancel()
         revision &+= 1
         sample(AppDockRead(),after:delay,stamp:revision)
+    }
+
+    // The Window menu can still list a closed window when AX reports its
+    // destruction. A browser going into the background need never emit
+    // another event. Recheck once, coalescing a burst of notifications.
+    func settle() {
+        guard !stopped else { return }
+        settlement?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,!self.stopped else { return }
+            self.settlement = nil
+            if self.pending == nil { self.refresh(after:0) }
+        }
+        settlement = work
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.48,execute:work)
+    }
+
+    // Reuse a completed picker scan instead of enumerating the windows a
+    // second time on hover. Never remove an icon on an empty partial read.
+    func confirm(_ count:Int) {
+        guard !stopped,count > 0,activity.count != count else { return }
+        if activity.count != nil { Diagnostics.current?.record(.countCorrected) }
+        activity.count = count
+        changed()
+        if pending != nil { settle() }
     }
 
     private func sample(_ attempt:AppDockRead,after delay:TimeInterval,stamp:Int) {
@@ -161,6 +207,7 @@ final class AppDockWatch {
     func stop() {
         stopped = true
         pending?.cancel()
+        settlement?.cancel()
         if let observer {
             CFRunLoopRemoveSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(observer),.commonModes)
         }

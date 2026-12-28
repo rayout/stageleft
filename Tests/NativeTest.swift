@@ -966,6 +966,90 @@ struct NativeTest {
         } else { print("Mail fixture system did not report a private window") }
     }
 
+    // Measure from macOS announcing the destination Space. The system slide
+    // animation is outside the Dock's control. Use only our fixture's windows.
+    @MainActor static func testDockSpaces(_ owner:NSRunningApplication) async {
+        let suite = "local.stageleft.dockspaces.\(getpid())"
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:defaults)
+        prefs.value.onboarded = true
+        prefs.value.keyboard.enabled = false
+        prefs.value.dock.enabled = false
+        prefs.value.setPreviews(false)
+        prefs.appDock.enabled = true
+        prefs.appDock.hideSystemDock = false
+        prefs.appDock.visibility = .always
+        prefs.appDock.edge = .right
+        prefs.appDock.showFolders = false
+        let engine = Switcher(prefs)
+        engine.appDock.applications = { [owner] }
+        engine.notice = { print("Unexpected notice",$0);failed = true }
+        @MainActor final class Timing {
+            var space:TimeInterval?
+            var full = false
+        }
+        let time = Timing(),center = NSWorkspace.shared.notificationCenter
+        let token = center.addObserver(forName:NSWorkspace.activeSpaceDidChangeNotification,object:nil,queue:.main) { _ in
+            MainActor.assumeIsolated {
+                time.space = ProcessInfo.processInfo.systemUptime
+                time.full = NSApp.currentSystemPresentationOptions.contains(.fullScreen)
+            }
+        }
+        defer { center.removeObserver(token);engine.stop() }
+        engine.start()
+        await wait(0.35)
+        guard let host = engine.appDock.hosts.first,host.window.isVisible,owner.isActive,
+              !host.layout.keepsOpen(NSEvent.mouseLocation) else {
+            print("Fixture inactive or pointer is on the test panel");failed = true;return
+        }
+        host.window.ignoresMouseEvents = true
+        send("full Amber")
+        await wait(1.75)
+        for i in 0..<6 {
+            let desktop = i.isMultiple(of:2)
+            let target = desktop ? "Birch":"Amber"
+            let rows = await withCheckedContinuation { reply in
+                engine.catalog.queue.async(execute:DispatchWorkItem {
+                    reply.resume(returning:engine.catalog.scan(owner).windows)
+                })
+            }
+            guard owner.isActive,!engine.activation.busy,!failed,
+                  let row = rows.first(where:{ $0.title == target }),row.isOtherSpace,
+                  let previous = engine.appDock.hosts.first,previous.window.isVisible != desktop else {
+                print("Unexpected starting Space",i,engine.appDock.hosts.first?.window.isVisible as Any)
+                failed = true;return
+            }
+            time.space = nil
+            // Reproducible contention on the background window-count queue.
+            // This does not stall the fixture or the system Accessibility service.
+            if desktop,CommandLine.arguments.contains("--slow-count") {
+                engine.appDock.activityQueue.async { Thread.sleep(forTimeInterval:0.85) }
+            }
+            let start = ProcessInfo.processInfo.systemUptime
+            engine.activation.open(row,from:rows.first(where:\.selected))
+            var shown:TimeInterval?
+            for _ in 0..<400 {
+                await wait(0.006)
+                guard owner.isActive else { print("Interrupted");failed = true;return }
+                if let host = engine.appDock.hosts.first,host.window.isVisible == desktop {
+                    if shown == nil { shown = ProcessInfo.processInfo.systemUptime }
+                    if time.space != nil,!engine.activation.busy { break }
+                } else {
+                    shown = nil
+                }
+            }
+            guard let change = time.space,let shown,row.focused,let latest = engine.appDock.hosts.first,
+                  latest.window.isVisible == desktop else {
+                print("Did not settle",i,time.space != nil,row.focused);failed = true;return
+            }
+            print("Dock Space",desktop ? "desktop":"full",String(format:"event %.1f ms, panel %.1f ms, delta %+.1f ms",
+                  1000*(change-start),1000*(shown-start),1000*(shown-change)),
+                  "system full",time.full,"same window",latest === previous)
+            await wait(0.15)
+        }
+    }
+
     // Click through the real NSControl accessibility action. No pointer
     // movement, system hotkeys, Dock preferences or other apps as targets.
     @MainActor static func testAppDock(_ owner:NSRunningApplication) async {
@@ -1003,6 +1087,121 @@ struct NativeTest {
         guard await check("watch four windows",{ dock.icons[identifier]?.count == 4 && owner.isActive }),
               dock.hosts.count == NSScreen.screens.count,let host = dock.hosts.first else {
             failed = true;return
+        }
+        if CommandLine.arguments.contains("--dock-counts") {
+            guard let anchor = host.anchor(.app(identifier)),let tile = host.strip.tiles[.app(identifier)] else {
+                failed = true;return
+            }
+            // Model a stale AX count after closing one browser window.
+            dock.confirmCount(5,for:owner)
+            guard tile.icon.count == 5 else { failed = true;return }
+            dock.settleCount(owner)
+            guard await check("settle missed close",{ tile.icon.count == 4 }) else { return }
+            dock.confirmCount(5,for:owner)
+            engine.dock.select(owner,at:anchor)
+            engine.hover(owner,at:anchor)
+            guard await check("picker corrects count without moving the icon",{
+                engine.picker.shown && engine.picker.model.cards.count == 4 && tile.icon.count == 4 &&
+                    host.strip.tiles[.app(identifier)] === tile
+            }) else { return }
+            engine.cancel()
+            send("close Birch")
+            guard await check("one fewer window after close",{ tile.icon.count == 3 }) else { return }
+            print("Dock indicator recovery PASS")
+            return
+        }
+        if CommandLine.arguments.contains("--dock-edit") {
+            prefs.dockChanged = { [weak dock] old in dock?.settingsChanged(from:old) }
+            defer { prefs.dockChanged = nil }
+            let a = "com.apple.finder",b = "com.apple.Safari",c = "com.apple.mail"
+            let initial = ax.focused?.name
+            let hotkey = DockNumberKeys.controlOptionCommand
+            prefs.appDock.numberKeys = hotkey
+            let slot = dock.numberKeys.hint(0)
+            guard slot == hotkey.label+"1",dock.numberKeys.hint(1) == nil else {
+                print("Unavailable test hotkey",slot as Any);failed = true;return
+            }
+            let probe = AppDockHotKeys()
+            probe.configure(hotkey,count:1,avoiding:nil)
+            guard probe.hint(0) == nil else { print("Conflict");failed = true;return }
+            probe.stop()
+            dock.numberKeys.invoke(0)
+            guard await check("number cycles a real window",{ !engine.activation.busy && ax.focused?.name != initial }) else { return }
+            prefs.appDock.numberKeys = .off
+            probe.configure(hotkey,count:2,avoiding:Shortcut(key:19,modifiers:hotkey.mask,label:"2"))
+            guard dock.numberKeys.hint(0) == nil,probe.hint(0) != nil,probe.hint(1) == nil else {
+                print("Hotkey ownership after disable");failed = true;return
+            }
+            probe.stop()
+            print("Dock hotkey conflicts and cleanup PASS")
+            var cfg = prefs.appDock
+            cfg.pinned = [a,b,c]
+            prefs.appDock = cfg
+            func point(_ item:AppDockItem,_ shift:CGFloat = 0) -> CGPoint {
+                guard let box = host.layout.rect(for:item) else { print("Missing tile",item);failed = true;return .zero }
+                return CGPoint(x:box.midX+shift,y:box.midY)
+            }
+            let before = host.layout.cells.map(\.item)
+            dock.move(.app(a),point:point(.app(c),6),finished:false,on:host)
+            guard host.drag.active,host.strip.dropping,host.layout.cells.map(\.item) == before else {
+                print("Lost the lift");failed = true;return
+            }
+            dock.cancelGestures()
+            guard !host.strip.dropping,!host.drag.active,prefs.appDock.pinned == [a,b,c] else {
+                print("Cancel did not restore original order");failed = true;return
+            }
+            dock.move(.app(a),point:point(.app(c),6),finished:true,on:host)
+            guard prefs.appDock.individualPins == [b,c,a] else { print("Incorrect pin order");failed = true;return }
+            dock.move(.app(c),point:point(.app(identifier)),finished:true,on:host)
+            guard dock.undo.visible,host.strip.tiles[.app(c)] == nil else { print("Unpin failed");failed = true;return }
+            prefs.appDock.indicator = .line
+            dock.undo.restorePin()
+            guard prefs.appDock.individualPins == [b,c,a],prefs.appDock.indicator == .line,!dock.undo.visible else {
+                print("Undo overlaid settings");failed = true;return
+            }
+            print("Dock reorder, cancel, unpin and undo PASS")
+            prefs.appDock.makeGroup([b,c])
+            guard let key = prefs.appDock.groups.first?.id else { failed = true;return }
+            dock.move(.group(key),point:point(.app(a),10),finished:true,on:host)
+            guard prefs.appDock.favoriteOrder == [.app(a),.group(key)] else { print("Group order");failed = true;return }
+            dock.activate(.group(key),on:host)
+            await wait(0.25)
+            guard let member = dock.groupIcons[key]?.members.first,host.groupPanel.isShown,
+                  let panel = NSApp.windows.first(where:{ $0.isVisible && $0 !== host.window && $0.frame.width > 170 &&
+                    $0.frame.width < 300 && $0.frame.height > 100 && $0.frame.height < 270 }) else {
+                print("No visible group");failed = true;return
+            }
+            let inside = CGPoint(x:panel.frame.midX+20,y:panel.frame.midY)
+            host.groupPanel.move(member,to:1,finished:false,at:inside)
+            guard host.groupPanel.move(member,to:1,finished:true,at:inside),
+                  prefs.appDock.groups[0].apps == [c,b] else { print("Internal drag failed");failed = true;return }
+            let outside = point(.app(a),-9)
+            host.groupPanel.move(member,to:nil,finished:false,at:outside)
+            host.groupPanel.move(member,to:nil,finished:true,at:outside)
+            guard prefs.appDock.groups.isEmpty,prefs.appDock.individualPins == [b,a,c],
+                  !host.groupPanel.isShown,!host.strip.dropping else { print("Detach failed");failed = true;return }
+            print("Dock move group, member reorder and detach PASS")
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("StageLeft-Folder-\(UUID())")
+            guard (try? FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)) != nil else {
+                failed = true;return
+            }
+            defer { try? FileManager.default.removeItem(at:directory) }
+            _ = FileManager.default.createFile(atPath:directory.appendingPathComponent("notes.txt").path,contents:nil)
+            guard let position = host.layout.slot(at:point(.app(a),-5)),dock.insert([directory],at:position),
+                  let folder = prefs.appDock.folders.first,host.layout.cells[2].item == .folder(folder.id) else {
+                print("Folder position failed");failed = true;return
+            }
+            dock.activate(.folder(folder.id),on:host)
+            guard await check("folder grid",{ host.groupPanel.directory?.page?.files.first?.lastPathComponent == "notes.txt" }) else { return }
+            host.groupPanel.close()
+            guard host.groupPanel.directory == nil else { failed = true;return }
+            prefs.appDock.removeFolder(folder.id)
+            dock.undo.restorePin()
+            guard prefs.appDock.folders == [folder],host.layout.cells[2].item == .folder(folder.id) else {
+                print("Folder undo failed");failed = true;return
+            }
+            print("Dock folder removal and undo PASS")
+            return
         }
         for surface in dock.hosts {
             guard let box = surface.layout.rect(for:.app(identifier)),
@@ -1132,9 +1331,10 @@ struct NativeTest {
                                windowNumber:host.window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
         }
         tile.mouseDown(with:mouse(.leftMouseDown,point.x))
-        tile.mouseDragged(with:mouse(.leftMouseDragged,point.x-14))
+        let pinTarget = host.strip.tiles[.launcher]!.frame.midX
+        tile.mouseDragged(with:mouse(.leftMouseDragged,pinTarget))
         guard host.strip.insertion != nil else { failed = true;return }
-        tile.mouseUp(with:mouse(.leftMouseUp,point.x-14))
+        tile.mouseUp(with:mouse(.leftMouseUp,pinTarget))
         guard prefs.appDock.pinned == [identifier],!host.strip.pressed,host.strip.insertion == nil else {
             print("Drag to pin failed");failed = true;return
         }
@@ -1266,7 +1466,7 @@ struct NativeTest {
             failed = true
             return
         }
-        if CommandLine.arguments.contains("--app-dock") {
+        if CommandLine.arguments.contains("--app-dock") || CommandLine.arguments.contains("--dock-spaces") {
             if !owner.isActive {
                 let events:[CGEventType] = [.mouseMoved,.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel]
                 guard NSWorkspace.shared.frontmostApplication == original,NSEvent.pressedMouseButtons == 0,
@@ -1275,7 +1475,8 @@ struct NativeTest {
                 owner.activate(options:[])
                 await wait(0.5)
             }
-            await testAppDock(owner)
+            if CommandLine.arguments.contains("--dock-spaces") { await testDockSpaces(owner) }
+            else { await testAppDock(owner) }
             return
         }
         if closeTest { await testClose(owner,windows:[a,b,c,d]); return }

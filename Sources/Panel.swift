@@ -454,6 +454,7 @@ final class PickerPanel {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
+        panel.canHide = false
         panel.isFloatingPanel = true
         panel.acceptsMouseMovedEvents = true
         panel.level = .popUpMenu

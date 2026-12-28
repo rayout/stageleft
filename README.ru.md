@@ -2,13 +2,21 @@
 
 Наведите на значок в Dock, чтобы увидеть окна приложения. Выберите нужное окно мышью или с клавиатуры.
 
-[Сайт](https://rayout.github.io/stageleft/ru/) · [Скачать для Mac](https://github.com/rayout/stageleft/releases/tag/v0.3.3) · [Ролик за 32 секунды](https://rayout.github.io/stageleft/ru/assets/stageleft-film.mp4) · [English](README.md)
+[Сайт](https://rayout.github.io/stageleft/ru/) · [Скачать для Mac](https://github.com/rayout/stageleft/releases/tag/v0.3.4) · [Ролик за 32 секунды](https://rayout.github.io/stageleft/ru/assets/stageleft-film.mp4) · [English](README.md)
 
 ![Три окна в ленте StageLeft над значком в Dock](docs/ru/assets/previews.jpg)
 
+## StageLeft 0.3.4
+
+Исправили сбой при предзагрузке превью на старых версиях macOS. Если StageLeft закрывается сразу после запуска, скачайте эту версию и замените старое приложение.
+
+Панель быстрее появляется при смене рабочего стола. Превью при наведении и счётчик окон работают надёжнее.
+
+Меняйте порядок приложений, закрепляйте папки и перемещайте группы перетаскиванием. В разделе «Панель → Действия» можно включить запуск по цифрам. В разделе «Настройки → Основные» можно скопировать журнал диагностики.
+
 ## Первый запуск
 
-1. Скачайте [универсальный DMG](https://github.com/rayout/stageleft/releases/download/v0.3.3/StageLeft-0.3.3-universal.dmg) или [ZIP](https://github.com/rayout/stageleft/releases/download/v0.3.3/StageLeft-0.3.3-universal.zip). Перетащите StageLeft в «Программы» и откройте его.
+1. Скачайте [универсальный DMG](https://github.com/rayout/stageleft/releases/download/v0.3.4/StageLeft-0.3.4-universal.dmg) или [ZIP](https://github.com/rayout/stageleft/releases/download/v0.3.4/StageLeft-0.3.4-universal.zip). Перетащите StageLeft в «Программы» и откройте его.
 2. Выберите Dock, клавиатуру или оба способа. Нажмите **«Настроить доступ…»**. Для поиска и переключения окон нужен Универсальный доступ. Если macOS предлагает выбрать отдельные приложения, добавьте нужные программы. Системный Dock нужен в списке только для превью на нём.
 3. При первом запуске выберите «Только названия», чтобы переключать окна без доступа к записи экрана. Для миниатюр разрешите запись экрана. Вернитесь в StageLeft и проверьте доступ. Если macOS попросит перезапустить приложение, откройте ту же копию.
 
@@ -30,7 +38,7 @@
 
 Перетащите файл на миниатюру окна. Когда окно выйдет на передний план, отпустите файл в нём.
 
-<img src="docs/ru/assets/app-dock.png" width="600" alt="Настройки панели StageLeft. Скрытие Dock macOS, край экрана, выравнивание и видимость.">
+<img src="docs/ru/assets/app-dock.png" width="600" alt="Настройки панели StageLeft с выбором действий по щелчку и быстрым запуском по цифрам 1–9.">
 
 ## Как выбрать окно
 

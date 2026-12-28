@@ -289,6 +289,23 @@ extension SettingsView {
                           "Scroll over an app icon to cycle through windows.")) {
                 toggle($prefs.appDock.scrollToCycle,name:scroll)
             }
+            rule()
+            let numbers = tr("Быстрый запуск","Quick launch")
+            row(numbers,tr("Цифры 1–9 открывают приложения по порядку на основной панели. Повторное нажатие листает окна. Группы и папки пропускаются.",
+                           "Use 1–9 for apps in primary Dock order. Press again to cycle windows. Groups and folders are skipped."),
+                symbol:"keyboard") {
+                Picker(numbers,selection:$prefs.appDock.numberKeys) {
+                    ForEach(DockNumberKeys.allCases,id:\.self) { mode in
+                        Text(mode == .off ? mode.label:mode.label+" 1–9").tag(mode)
+                    }
+                }.labelsHidden().frame(width:145)
+            }
+            if !model.unavailableNumbers.isEmpty {
+                let keys = model.unavailableNumbers.map { prefs.appDock.numberKeys.label+String($0) }.joined(separator:", ")
+                Label(tr("Недоступные сочетания пропущены (\(keys)).","Skipped unavailable shortcuts (\(keys))."),
+                      systemImage:"exclamationmark.triangle")
+                    .font(.system(size:12)).foregroundStyle(muted).padding(.bottom,10)
+            }
         }
         HStack(spacing:15) {
             dockTip("⌥",tr("Выбрать окно","Choose a window"))

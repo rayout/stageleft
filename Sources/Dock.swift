@@ -150,7 +150,10 @@ final class DockWatcher {
     private var pending: DispatchWorkItem?
     private var closeWork: DispatchWorkItem?
     private var timer: Timer?
-    private var lastMotion = Date.distantPast
+    private var recovery:Timer?
+    private var lastPoint:CGPoint?
+    private var lastMotion:TimeInterval = 0
+    private var missedRelease = false
     private var generation = 0
     private var inside = false
     private var checking = false
@@ -166,9 +169,22 @@ final class DockWatcher {
     private var owner: NSRunningApplication?
     weak var switcher: Switcher?
 
+    func observePanel() {
+        guard recovery == nil,switcher?.appDock.enabled == true else { return }
+        lastPoint = NSEvent.mouseLocation
+        // A nonactivating panel can remain visible after AppKit has
+        // stopped delivering motion. Only reconcile a changed point.
+        // Never enumerate windows or take snapshots on an idle tick.
+        let check = Timer(timeInterval:0.20,repeats:true) { [weak self] _ in self?.recoverPointer() }
+        check.tolerance = 0.04
+        recovery = check
+        RunLoop.main.add(check,forMode:.common)
+    }
+
     func start(_ switcher: Switcher) {
         stop()
         self.switcher = switcher
+        observePanel()
         var mask: NSEvent.EventTypeMask = [.mouseMoved,.leftMouseDragged,.otherMouseDragged,.rightMouseDragged,.scrollWheel]
         if switcher.prefs.value.dock.enabled && switcher.prefs.value.dragFiles != false {
             mask.formUnion([.leftMouseDown,.leftMouseUp])
@@ -184,6 +200,10 @@ final class DockWatcher {
         }
     }
     func stop() {
+        recovery?.invalidate()
+        recovery = nil
+        lastPoint = nil
+        missedRelease = false
         arm?.cancel()
         arm = nil
         file = FileDrag()
@@ -213,7 +233,9 @@ final class DockWatcher {
     }
 
     private func handle(_ event:NSEvent) {
-        switcher?.appDock.track(NSEvent.mouseLocation)
+        let point = NSEvent.mouseLocation
+        lastPoint = point
+        switcher?.appDock.track(point)
         switch event.type {
         case .leftMouseDown:
             endFile()
@@ -234,6 +256,42 @@ final class DockWatcher {
         case .leftMouseUp: endFile()
         default: motion()
         }
+    }
+
+    // A tile's own tracking area can deliver mouseEntered even when no
+    // mouseMoved accompanies it. Keep the same dwell, privacy and Esc rules.
+    func enteredPanel() {
+        guard recovery != nil,NSEvent.pressedMouseButtons == 0 else { return }
+        lastPoint = NSEvent.mouseLocation
+        motion()
+    }
+
+    func spaceChanged() {
+        guard !file.tracking else { return }
+        clear()
+        lastPoint = NSEvent.mouseLocation
+    }
+
+    private func recoverPointer() {
+        guard let s = switcher,s.appDock.enabled else { return }
+        guard NSEvent.pressedMouseButtons == 0 else { missedRelease = false;return }
+        let point = NSEvent.mouseLocation
+        let stale = file.tracking || s.appDock.hosts.contains { $0.strip.pressed || $0.strip.dropping || $0.drag.active }
+        // Give a queued mouseUp/drop a full run loop turn before cancelling it.
+        let release = stale && missedRelease
+        missedRelease = stale && !release
+        if release {
+            Diagnostics.current?.record(.missedRelease)
+            endFile()
+            s.appDock.cancelGestures()
+        }
+        guard point != lastPoint || release else { return }
+        lastPoint = point
+        s.appDock.track(point)
+        guard s.appDock.contains(point) || icon?.appDock == true else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !release,now-lastMotion > 0.18 { Diagnostics.current?.record(.missedMotion) }
+        motion()
     }
 
     func cancelFile() { endFile() }
@@ -270,10 +328,10 @@ final class DockWatcher {
             suppress()
             return
         }
-        lastMotion = Date()
-        if timer == nil {
+        lastMotion = ProcessInfo.processInfo.systemUptime
+        if timer?.isValid != true {
             tick()
-            guard icon != nil || nearEdge() || file.tracking else { return }
+            guard icon != nil || nearEdge() || file.tracking || s.appDock.contains(NSEvent.mouseLocation) else { return }
             let next = Timer(timeInterval:0.045,target:self,selector:#selector(tick),userInfo:nil,repeats:true)
             RunLoop.main.add(next,forMode:.common)
             timer = next
@@ -293,10 +351,11 @@ final class DockWatcher {
         return true
     }
     @objc private func tick() {
-        guard let s = switcher, !s.keyboardBusy, !s.activation.busy,
-              file.tracking || Date().timeIntervalSince(lastMotion) < 1.4 else {
+        guard let s = switcher, !s.keyboardBusy,
+              file.tracking || ProcessInfo.processInfo.systemUptime-lastMotion < 1.4 else {
             timer?.invalidate();timer = nil;return
         }
+        guard !s.activation.busy else { return }
         let point = NSEvent.mouseLocation
         if file.tracking {
             // Esc can end a drag without releasing the button. A counter

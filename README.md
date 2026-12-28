@@ -2,13 +2,21 @@
 
 Preview an app’s windows in the Dock and switch between them with the keyboard.
 
-[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.3.3) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
+[Website](https://rayout.github.io/stageleft/?lang=en) · [Download for Mac](https://github.com/rayout/stageleft/releases/tag/v0.3.4) · [32-second demo](https://rayout.github.io/stageleft/assets/stageleft-film.mp4) · [Русский](README.ru.md)
 
 ![Three sample windows in the StageLeft picker above the Dock](docs/assets/previews.jpg)
 
+## StageLeft 0.3.4
+
+Fixed a crash when preloading window previews at startup on older versions of macOS. If StageLeft quits on launch, download this version and replace the old app.
+
+App Dock comes back faster when you switch Spaces. Hover previews and window counts are more reliable.
+
+Drag to reorder apps, pin folders, or move groups. Enable number shortcuts in App Dock → Actions. You can copy a diagnostic log in Settings → General.
+
 ## Get started
 
-1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.3.3/StageLeft-0.3.3-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.3.3/StageLeft-0.3.3-universal.zip). Move StageLeft to Applications and open it.
+1. Download the [universal DMG](https://github.com/rayout/stageleft/releases/download/v0.3.4/StageLeft-0.3.4-universal.dmg) or [ZIP](https://github.com/rayout/stageleft/releases/download/v0.3.4/StageLeft-0.3.4-universal.zip). Move StageLeft to Applications and open it.
 2. Enable the Dock, keyboard switching or both. Choose **Set up access…** to let StageLeft read and focus windows through Accessibility. Where macOS offers access per app, include the apps you want to switch. Add the system Dock only if you use previews on it.
 3. Choose “Titles only” during setup to switch windows without Screen Recording. Allow Screen Recording for previews. Return to StageLeft and check access. If macOS asks you to relaunch the app, open the same copy again.
 
@@ -30,7 +38,7 @@ Try different styles and hover effects in a live preview. Choose what a click do
 
 Drag a file onto a window preview to bring that window forward, then drop the file into it.
 
-<img src="docs/assets/app-dock.png" width="600" alt="StageLeft App Dock settings with Hide the macOS Dock, screen edge, alignment and visibility.">
+<img src="docs/assets/app-dock.png" width="600" alt="StageLeft App Dock actions with click settings and number shortcuts for apps 1–9.">
 
 ## Pick a window
 

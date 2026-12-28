@@ -41,6 +41,25 @@ if strings "$binary" | grep -E 'SLSHWCaptureWindowList|_AXUIElementGetWindow|Pri
     echo "Unexpected local capture code" >&2
     exit 1
 fi
+# Older systems resolve the two per-app AX constants to null. Check the
+# optimized slices, since a debug build cannot detect loop-invariant loads
+# hoisted above an availability check by whole-module optimization.
+for arch in arm64 x86_64; do
+    xcrun otool -arch "$arch" -tvV "$binary" |
+        awk '/^[^[:space:]]+:$/ {fn=$0}
+             /_kAXTrustedCheck(OptionTargetBundleIdentifier|TargetAllApplications)/ {print fn,$NF}' |
+        xcrun swift-demangle |
+        awk -v arch="$arch" '
+            /Access\.PerApp\.targetKey\(\).*_kAXTrustedCheckOptionTargetBundleIdentifier$/ {key=1; next}
+            /Access\.PerApp\.allApplications\(\).*_kAXTrustedCheckTargetAllApplications$/ {all=1; next}
+            {bad=1}
+            END {
+                if (bad || !key || !all) {
+                    print "Check weak AX imports in the optimized " arch " binary" > "/dev/stderr"
+                    exit 1
+                }
+            }'
+done
 verify=(--verify --strict --all-architectures)
 if [[ "${1:-}" == "--release" ]]; then
     [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == "$appID" ]]

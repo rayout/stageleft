@@ -5,7 +5,18 @@ extension SettingsView {
         VStack(spacing:0) {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
-                    brand
+                    HStack {
+                        brand
+                        Spacer()
+                        Menu {
+                            Button(tr("Вернуть значок в строку меню","Restore menu bar icon")) { model.restoreMenu() }
+                            Button(tr("Скопировать диагностику","Copy diagnostics")) { model.copyDiagnostics() }
+                            Button(tr("Показать журнал в Finder","Show log in Finder")) { Diagnostics.current?.showInFinder() }
+                        } label: {
+                            Label(model.copiedDiagnostics ? tr("Скопировано","Copied"):tr("Диагностика","Diagnostics"),
+                                  systemImage:"waveform.path.ecg")
+                        }.menuStyle(.borderlessButton).fixedSize()
+                    }
                     VStack(alignment:.leading,spacing:6) {
                         Text(tr("Как выбирать окна?","How do you want to switch windows?"))
                             .font(.system(size:26,weight:.bold))

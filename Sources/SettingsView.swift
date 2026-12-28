@@ -284,11 +284,39 @@ struct SettingsView: View {
             }
         }
         block {
+            row(tr("Значок в строке меню","Menu bar icon"),
+                model.menuIssue == .menuHidden ?
+                    tr("Значок скрыт. Проверьте раздел «Строка меню» в настройках macOS.",
+                       "The icon is hidden. Check Menu Bar in System Settings.") :
+                    tr("Если значок пропал, создайте его заново. Повторный запуск StageLeft из Finder открывает настройки.",
+                       "Recreate a missing icon. Open StageLeft again from Finder to reach Settings."),
+                symbol:"menubar.rectangle") {
+                Button(tr("Вернуть значок","Restore Icon")) { model.restoreMenu() }
+            }
+            rule()
+            row(tr("Диагностика","Diagnostics"),
+                tr("Только на этом Mac. Без снимков, имён окон и путей к файлам. Отправки нет.",
+                   "On this Mac only. No screenshots, window titles or paths. Nothing is sent."),
+                symbol:"waveform.path.ecg") {
+                HStack(spacing:6) {
+                    copyDiagnosticsButton
+                    Button { Diagnostics.current?.showInFinder() } label: { Image(systemName:"folder") }
+                        .help(tr("Показать журнал в Finder","Show log in Finder"))
+                        .accessibilityLabel(tr("Показать журнал в Finder","Show log in Finder"))
+                }
+            }
+            rule()
             row(tr("Вернуть начальные настройки","Restore default settings"),
                 tr("Сбросятся панель, закрепления, переключение окон, исключения и правила приватности.",
                    "Resets the StageLeft Dock, pins, window switching, exclusions and privacy rules.")) {
                 Button(tr("Сбросить…","Reset…")) { reset = true }
             }
         }
+    }
+
+    var copyDiagnosticsButton:some View {
+        Button(model.copiedDiagnostics ? tr("Скопировано","Copied"):tr("Скопировать","Copy")) {
+            model.copyDiagnostics()
+        }.accessibilityLabel(tr("Скопировать диагностику","Copy diagnostics"))
     }
 }

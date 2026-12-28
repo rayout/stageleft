@@ -38,15 +38,15 @@ extension SettingsView {
                     rule()
                     favoriteRow(id,in:nil,items:single)
                 }
-            } else if bar.groups.isEmpty {
+            } else if bar.groups.isEmpty && bar.folders.isEmpty {
                 rule()
                 VStack(spacing:8) {
                     Image(systemName:"square.grid.2x2").font(.system(size:27,weight:.medium))
                         .foregroundStyle(p.tint).padding(.bottom,5)
                     Text(tr("Закрепите любимые приложения","Pin your go-to apps"))
                         .font(.system(size:14,weight:.semibold))
-                    Text(tr("Нажмите «Добавить…» или перетащите приложение из Finder на сетку панели. Для группы зажмите ⌥ и перетащите один значок на другой.",
-                            "Click Add or drag an app from Finder to the grid button. To make a group, hold ⌥ and drag one icon onto another."))
+                    Text(tr("Перетащите приложение или папку из Finder между значками панели. Для группы зажмите ⌥ и перетащите один значок на другой.",
+                            "Drop an app or folder from Finder between Dock icons. To create a group, hold ⌥ and drag one icon onto another."))
                         .font(.system(size:12)).foregroundStyle(muted)
                         .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                         .frame(maxWidth:355)
@@ -54,6 +54,22 @@ extension SettingsView {
             }
         }
         .onChange(of:single) { groupSelection.formIntersection(single) }
+        block {
+            row(tr("Папки","Folders"),
+                tr("Щелчок открывает сетку файлов. ⌘ и щелчок открывают папку в Finder.",
+                   "Click for a grid of files. Command-click to open the folder in Finder."),symbol:"folder") {
+                Button(tr("Добавить папку…","Add Folder…")) { model.chooseDockFolders() }
+            }
+            ForEach(bar.folders) { folder in
+                rule()
+                HStack(spacing:8) {
+                    Image(systemName:"folder.fill").foregroundStyle(p.tint)
+                    Text(folder.name).lineLimit(1).truncationMode(.middle).help(folder.url.path)
+                    Spacer()
+                    Button(tr("Открепить","Unpin")) { prefs.appDock.removeFolder(folder.id) }
+                }.padding(.vertical,9)
+            }
+        }
         if !bar.groups.isEmpty {
             ForEach(bar.groups) { group in
                 block {
@@ -111,7 +127,12 @@ extension SettingsView {
                 if groups.count > 1,let index = groups.firstIndex(where:{ $0.id == group.id }) {
                     sortButtons(title:groupTitle(group),index:index,total:groups.count) { i in
                         guard prefs.appDock.groups == groups else { return }
-                        prefs.appDock.groups.swapAt(index,i)
+                        var next = prefs.appDock
+                        let first = AppDockItem.group(groups[index].id),second = AppDockItem.group(groups[i].id)
+                        let order = next.favoriteOrder.map { $0 == first ? second:($0 == second ? first:$0) }
+                        next.groups.swapAt(index,i)
+                        next.saveOrder(order)
+                        prefs.appDock = next
                     }
                 }
                 Button(tr("Разгруппировать","Ungroup")) { prefs.appDock.dissolve(group.id) }

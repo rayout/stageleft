@@ -51,33 +51,48 @@ import UniformTypeIdentifiers
         let key = options.groups[0].id
         let layout = AppDockLayout(options,ids:[identifier],active:nil,area:CGRect(x:0,y:0,width:900,height:480))
         let strip = AppDockStrip(layout:layout,style:Options(),icons:[:])
-        guard let grid = strip.tiles[.launcher],let group = strip.tiles[.group(key)],
-              let normal = strip.tiles[.app(identifier)] else { exit(3) }
         var accepted = [AppDockItem]()
+        var files = [URL]()
         strip.pinDrop = { item,ids in
             precondition(ids == [pinID])
             accepted.append(item)
             return true
         }
-        precondition(grid.registeredDraggedTypes.contains(.fileURL))
-        precondition(group.registeredDraggedTypes.contains(.fileURL))
-        precondition(!normal.registeredDraggedTypes.contains(.fileURL))
+        strip.dropFiles = { urls,slot in
+            files = urls
+            return true
+        }
+        precondition(strip.registeredDraggedTypes.contains(.fileURL))
+        var sequence = 0
+        func drag(_ item:AppDockItem,_ operation:NSDragOperation) -> NSDragOperation {
+            sequence += 1
+            return strip.fileDrag(scratch,operations:operation,at:center(layout.rect(for:item)!),sequence:sequence)
+        }
         precondition(scratch.writeObjects([example as NSURL]))
-        precondition(grid.appDrag(scratch,operations:.copy).isEmpty)
-        precondition(group.appDrag(scratch,operations:.copy).isEmpty && !group.completeAppDrag(scratch))
+        precondition(drag(.launcher,.copy).isEmpty)
+        precondition(drag(.group(key),.copy).isEmpty && !strip.completeDrop(sequence))
         scratch.clearContents()
         precondition(scratch.writeObjects([app as NSURL]))
-        precondition(normal.appDrag(scratch,operations:.every).isEmpty)
-        precondition(grid.appDrag(scratch,operations:.move).isEmpty)
-        precondition(grid.appDrag(scratch,operations:.copy) == .copy)
-        grid.draggingExited(nil)
-        precondition(!grid.completeAppDrag(scratch) && accepted.isEmpty)
-        precondition(grid.appDrag(scratch,operations:.every) == .link)
-        precondition(grid.completeAppDrag(scratch) && strip.mergeTarget == nil)
-        precondition(group.appDrag(scratch,operations:.copy) == .copy)
-        precondition(group.completeAppDrag(scratch) && strip.mergeTarget == nil)
+        precondition(drag(.launcher,.move).isEmpty)
+        precondition(drag(.launcher,.copy) == .copy)
+        strip.draggingExited(nil)
+        precondition(!strip.completeDrop(sequence) && accepted.isEmpty)
+        precondition(drag(.launcher,.every) == .link)
+        precondition(strip.completeDrop(sequence) && !strip.dropping)
+        precondition(drag(.group(key),.copy) == .copy)
+        precondition(strip.completeDrop(sequence) && !strip.dropping)
         precondition(accepted == [.launcher,.group(key)])
-        print("App-only drop targets, correct bundle, rejected documents, cancellation and move protection passed")
+        precondition(drag(.app(identifier),.every) == .link && strip.insertion != nil)
+        precondition(strip.completeDrop(sequence) && files.first?.path == app.path)
+        let parent = example.deletingLastPathComponent()
+        scratch.clearContents()
+        precondition(scratch.writeObjects([parent as NSURL,example as NSURL]))
+        precondition(drag(.app(identifier),.copy).isEmpty)
+        scratch.clearContents()
+        precondition(scratch.writeObjects([parent as NSURL]))
+        precondition(drag(.app(identifier),.copy) == .copy && !strip.completeDrop(sequence-1))
+        precondition(strip.completeDrop(sequence) && files.first?.path == parent.path)
+        print("App and folder drop slots, document pass-through, cancellation and move protection passed")
     }
 
     final class Document:NSView,NSDraggingSource {
@@ -304,13 +319,233 @@ import UniformTypeIdentifiers
         return delivered
     }
 
+    // Send gestures only to the fixture's own windows. Synthetic group
+    // members cannot launch real apps, even if a drag degenerates into a tap.
+    @MainActor static func gesturesOnDock(_ owner:NSRunningApplication) async -> Bool {
+        let suite = "local.stageleft.gestures.\(getpid())"
+        let store = UserDefaults(suiteName:suite)!
+        defer { store.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:store)
+        prefs.value.onboarded = true
+        prefs.value.motion = false
+        prefs.appDock.enabled = true
+        prefs.appDock.visibility = .always
+        prefs.appDock.hideSystemDock = false
+        prefs.appDock.showFolders = false
+        prefs.appDock.windowsOnly = false
+        let a = "test.member.A",b = "test.member.B",c = "test.member.C"
+        prefs.appDock.makeGroup([a,b,c])
+        guard let key = prefs.appDock.groups.first?.id,let saved = CGEvent(source:nil)?.location,
+              CGPreflightPostEventAccess(),NSEvent.pressedMouseButtons == 0 else { return false }
+        let engine = Switcher(prefs),bar = engine.appDock
+        bar.applications = { [owner] }
+        bar.configure(engine)
+        prefs.dockChanged = { [weak bar] in bar?.settingsChanged(from:$0) }
+        engine.dock.start(engine)
+        var target = saved
+        var held = false
+        defer {
+            if held,let location = CGEvent(source:nil)?.location { post(.leftMouseUp,location) }
+            if CGEvent(source:nil)?.location == target { post(.mouseMoved,saved) }
+            engine.dock.stop()
+            engine.cancel()
+            bar.stop()
+        }
+        guard let host = bar.hosts.first else { return false }
+        func send(_ type:CGEventType,_ screenPoint:CGPoint,own:NSWindow? = nil) async -> Bool {
+            guard CGEvent(source:nil)?.location == target,NSEvent.pressedMouseButtons == (held ? 1:0) else {
+                print("Pointer moved");return false
+            }
+            if let own {
+                guard own.isVisible,NSWindow.windowNumber(at:screenPoint,belowWindowWithWindowNumber:0) == own.windowNumber
+                else { print("Target is not the test panel");return false }
+            }
+            let point = Displays.flip(CGRect(origin:screenPoint,size:.zero)).origin
+            target = CGPoint(x:point.x.rounded(),y:point.y.rounded())
+            post(type,target)
+            if type == .leftMouseDown { held = true }
+            if type == .leftMouseUp { held = false }
+            await pause(85)
+            return CGEvent(source:nil)?.location == target
+        }
+        func drag(_ window:NSWindow,_ start:CGPoint,_ end:CGPoint,escape:Bool = false) async -> Bool {
+            guard await send(.mouseMoved,start,own:window),await send(.leftMouseDown,start,own:window),
+                  await send(.leftMouseDragged,CGPoint(x:start.x+9,y:start.y)),
+                  await send(.leftMouseDragged,end),host.drag.active else { print("No lift");return false }
+            if escape {
+                if let event = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,characters:"\u{1B}",charactersIgnoringModifiers:"\u{1B}",
+                    isARepeat:false,keyCode:53) { NSApp.postEvent(event,atStart:true) }
+                await pause(100)
+                guard !host.drag.active else { print("Escape ignored");return false }
+            }
+            return await send(.leftMouseUp,end)
+        }
+        await pause(230)
+        guard let tile = host.layout.rect(for:.app(identifier)),let grid = host.layout.rect(for:.launcher),
+              await drag(host.window,center(tile),center(grid),escape:true),!prefs.appDock.pinned.contains(identifier),
+              await drag(host.window,center(tile),center(grid)),prefs.appDock.individualPins == [identifier] else {
+            print("Pin gesture failed");return false
+        }
+        print("Mouse drag, Escape, pin PASS")
+        bar.activate(.group(key),on:host)
+        await pause(250)
+        guard let popup = NSApp.windows.first(where:{ $0.isVisible && $0 !== host.window && $0.frame.width > 270 &&
+            $0.frame.width < 345 && $0.frame.height > 100 && $0.frame.height < 270 }) else {
+            print("No group popup");return false
+        }
+        let first = CGPoint(x:popup.frame.midX-92,y:popup.frame.midY-12),last = CGPoint(x:popup.frame.midX+92,y:first.y)
+        guard await drag(popup,first,last),prefs.appDock.groups.first?.apps == [b,c,a] else {
+            print("Member gesture failed",prefs.appDock.groups.first?.apps == [a,b,c]);return false
+        }
+        guard let targetBox = host.layout.rect(for:.app(identifier)),
+              await drag(popup,last,CGPoint(x:targetBox.midX-8,y:targetBox.midY)),
+              prefs.appDock.groups.first?.apps == [b,c],prefs.appDock.individualPins == [a,identifier] else {
+            print("Member detach gesture failed");return false
+        }
+        print("Mouse reorder inside group and detach to strip PASS")
+        return true
+    }
+
+    // Drop either or both event sources, without changing system input.
+    @MainActor static func recovery(_ owner:NSRunningApplication) async -> Bool {
+        let suite = "local.stageleft.dockrecovery.\(getpid())"
+        let store = UserDefaults(suiteName:suite)!
+        defer { store.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:store)
+        prefs.value.onboarded = true
+        prefs.value.dock.style = .list
+        prefs.appDock.enabled = true
+        prefs.appDock.visibility = .always
+        prefs.appDock.edge = .right
+        prefs.appDock.hideSystemDock = false
+        let engine = Switcher(prefs)
+        engine.appDock.applications = { [owner] }
+        engine.appDock.configure(engine)
+        if CommandLine.arguments.contains("--lost-up") { engine.dock.start(engine) }
+        else {
+            engine.dock.switcher = engine
+            engine.dock.observePanel()
+        }
+        defer { engine.dock.stop();engine.cancel();engine.appDock.stop() }
+        guard let host = engine.appDock.hosts.first,let box = host.layout.rect(for:.app(identifier)),
+              let tile = host.strip.tiles[.app(identifier)],let saved = CGEvent(source:nil)?.location,
+              CGPreflightPostEventAccess(),NSEvent.pressedMouseButtons == 0 else { return false }
+        host.window.ignoresMouseEvents = true
+        let point = center(Displays.flip(box))
+        let outside = center(Displays.flip(host.layout.area))
+        var target = saved
+        func atTarget() -> Bool { NSEvent.pressedMouseButtons == 0 && CGEvent(source:nil)?.location == target }
+        func move(_ location:CGPoint) async -> Bool {
+            guard atTarget() else { return false }
+            target = CGPoint(x:location.x.rounded(),y:location.y.rounded())
+            post(.mouseMoved,target)
+            await pause(40)
+            return atTarget()
+        }
+        defer { if atTarget() { post(.mouseMoved,saved) } }
+        let event = NSEvent.mouseEvent(with:.leftMouseDown,location:center(tile.frame),modifierFlags:[],timestamp:0,
+            windowNumber:host.window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+        if !CommandLine.arguments.contains("--lost-motion") {
+            tile.mouseDown(with:event)
+            guard host.engaged else { return false }
+        }
+        guard await move(point) else { return false }
+        for _ in 0..<45 where !engine.picker.shown { await pause(30) }
+        guard !host.engaged,engine.picker.shown,engine.picker.model.cards.count == 2,atTarget() else {
+            print("Recovery failed",host.engaged,engine.picker.shown,engine.picker.model.cards.count);return false
+        }
+        engine.cancel()
+        await pause(550)
+        guard !engine.picker.shown,await move(outside) else { return false }
+        await pause(350)
+        guard await move(point) else { return false }
+        for _ in 0..<30 where !engine.picker.shown { await pause(30) }
+        guard engine.picker.shown,await move(outside) else { return false }
+        await pause(530)
+        guard !engine.picker.shown,atTarget() else { return false }
+        print("Lost motion, missed mouseUp, Esc, return and dismissal PASS")
+        return true
+    }
+
+    // Test the installed application, including real local mouse delivery,
+    // transient dismissal and a return to the same tile. No clicks or captures.
+    @MainActor static func checkPreviews() {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier:"io.github.rayout.stageleft").first,let id = app.bundleIdentifier,Access.allowed(id),CGPreflightPostEventAccess(),
+        let saved = CGEvent(source:nil)?.location else { print("Needs StageLeft and event access");exit(2) }
+        let ax = Access.element(app.processIdentifier)
+        func buttons(_ element:AXUIElement,depth:Int = 0) -> [CGRect] {
+            guard depth < 5 else { return [] }
+            if element.role == kAXButtonRole,let rect = element.rect,
+               let label = element.read(kAXDescriptionAttribute,as:String.self),
+               label.contains("Окон ") || label.contains("Windows ") { return [rect] }
+            return element.children.flatMap { buttons($0,depth:depth+1) }
+        }
+        func windows() -> [(Int,CGRect)] {
+            let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
+                kCGNullWindowID) as? [[String:Any]] ?? []
+            return rows.compactMap { info in
+                guard info[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier,
+                      let z = info[kCGWindowLayer as String] as? Int,
+                      let data = info[kCGWindowBounds as String] as? NSDictionary,
+                      let box = CGRect(dictionaryRepresentation:data) else { return nil }
+                return (z,box)
+            }
+        }
+        let kinds:[CGEventType] = [.mouseMoved,.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel]
+        guard let (level,bar) = windows().first(where:{ $0.0 == NSWindow.Level.statusBar.rawValue && max($0.1.width,$0.1.height)>150 }),
+              let root = ax.windows.first(where:{ $0.rect?.equalTo(bar) == true }),
+              (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool != true,
+              NSEvent.pressedMouseButtons == 0,
+              kinds.allSatisfy({ CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0) > 5 })
+        else { print("Needs visible App Dock and idle unlocked screen");exit(2) }
+        let tiles = buttons(root).filter { bar.contains(center($0)) }
+        guard let first = tiles.first else { print("No running apps with windows");exit(2) }
+        let cases = Array(tiles.prefix(3)) + [first]
+        var target = saved
+        let keys = CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown)
+        func idle() -> Bool {
+            NSEvent.pressedMouseButtons == 0 && keys == CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown)
+                && CGEvent(source:nil)?.location == target
+        }
+        func move(_ point:CGPoint) {
+            guard idle() else { print("Interrupted, no further input");exit(2) }
+            target = CGPoint(x:point.x.rounded(),y:point.y.rounded())
+            post(.mouseMoved,target)
+            RunLoop.current.run(until:Date(timeIntervalSinceNow:0.035))
+        }
+        var passed = 0
+        for (index,box) in cases.enumerated() {
+            guard root.rect == bar else { print("Panel moved");break }
+            // Cross from the launch grid so the first target also gets a new enter.
+            if index == 0 { move(CGPoint(x:bar.minX+24,y:bar.minY+24)) }
+            move(center(box))
+            let started = ProcessInfo.processInfo.systemUptime
+            var hint = false,shown = false
+            for _ in 0..<38 {
+                RunLoop.current.run(until:Date(timeIntervalSinceNow:0.03))
+                guard idle() else { print("Pointer moved, stopping");exit(2) }
+                let panels = windows()
+                hint = hint || panels.contains(where:{ $0.0 == level+1 && $0.1.height <= 40 })
+                shown = panels.contains(where:{ $0.0 == NSWindow.Level.popUpMenu.rawValue && $0.1.height > 55 &&
+                    $0.1.width > 100 && (bar.width < bar.height ?
+                    $0.1.minY < box.midY && $0.1.maxY > box.midY:$0.1.minX < box.midX && $0.1.maxX > box.midX) })
+                if shown { break }
+            }
+            if shown { passed += 1 }
+            print("Preview",index+1,shown,"hint",hint,"elapsed ms",Int(1000*(ProcessInfo.processInfo.systemUptime-started))+35)
+        }
+        if idle() { post(.mouseMoved,saved) }
+        print("Installed Dock previews",passed,"/",cases.count)
+        if passed != cases.count { exit(3) }
+    }
+
     // Optional live regression check. An empty visibleFrame inset alone
     // doesn't prove the system Dock will stay hidden at the screen edge.
     @MainActor static func checkDockHover() {
         guard let screen = NSScreen.screens.first,
               let dock = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock").first,
-              let app = NSRunningApplication.runningApplications(withBundleIdentifier:"io.github.rayout.stageleft").first,
-              let saved = CGEvent(source:nil)?.location,CGPreflightPostEventAccess()
+              let app = NSRunningApplication.runningApplications(withBundleIdentifier:"io.github.rayout.stageleft").first, let saved = CGEvent(source:nil)?.location,CGPreflightPostEventAccess()
         else { print("Needs StageLeft, macOS Dock and event access");exit(2) }
         // The system Dock can own one display-sized compositor window.
         // Its AX list, in contrast, moves fully offscreen when hidden.
@@ -377,6 +612,7 @@ import UniformTypeIdentifiers
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         if CommandLine.arguments.contains("--dock-hover") { checkDockHover();return }
+        if CommandLine.arguments.contains("--dock-previews") { checkPreviews();return }
         guard let original = NSWorkspace.shared.frontmostApplication, original.bundleIdentifier != "com.apple.loginwindow",
               Access.allowed("com.apple.dock"),Access.allowed(identifier),
               (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool != true,
@@ -400,7 +636,9 @@ import UniformTypeIdentifiers
             await pause(800)
             var passed = false
             if let owner = NSRunningApplication(processIdentifier:child.processIdentifier),owner.bundleIdentifier == identifier {
-                passed = await test(owner)
+                if CommandLine.arguments.contains("--dock-gestures") { passed = await gesturesOnDock(owner) }
+                else if CommandLine.arguments.contains("--dock-recovery") { passed = await recovery(owner) }
+                else { passed = await test(owner) }
                 if owner.isActive { original.activate(options:[]) }
             }
             if child.isRunning { child.terminate() }

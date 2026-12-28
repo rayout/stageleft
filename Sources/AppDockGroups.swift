@@ -21,8 +21,7 @@ struct AppDockGroup:Codable,Equatable,Identifiable {
 
 extension AppDockOptions {
     var individualPins:[String] {
-        let grouped = Set(groups.flatMap(\.apps))
-        return pinned.filter { !grouped.contains($0) }
+        favoriteOrder.compactMap(\.identifier)
     }
 
     func group(for id:String) -> AppDockGroup? {
@@ -43,23 +42,37 @@ extension AppDockOptions {
     }
 
     mutating func unpin(_ id:String) {
+        detach(id)
         pinned.removeAll { $0 == id }
-        normalizeGroups()
+        saveOrder(favoriteOrder)
     }
 
     mutating func detach(_ id:String) {
         guard let i = groups.firstIndex(where:{ $0.apps.contains(id) }) else { return }
+        let group = groups[i]
+        let order = favoriteOrder
         groups[i].apps.removeAll { $0 == id }
         if groups[i].apps.count < 2 { groups.remove(at:i) }
+        let replacement:[AppDockItem] = group.apps.count == 2 ? group.apps.map(AppDockItem.app):[.group(group.id),.app(id)]
+        saveOrder(order.flatMap { $0 == .group(group.id) ? replacement:[$0] })
     }
 
-    mutating func dissolve(_ key:UUID) { groups.removeAll { $0.id == key } }
+    mutating func dissolve(_ key:UUID) {
+        guard let group = groups.first(where:{ $0.id == key }) else { return }
+        let order = favoriteOrder
+        groups.removeAll { $0.id == key }
+        saveOrder(order.flatMap { $0 == .group(key) ? group.apps.map(AppDockItem.app):[$0] })
+    }
 
     mutating func makeGroup(_ ids:[String],name:String = "") {
         let clean = Self.identifiers(ids)
         guard clean.count > 1,clean.allSatisfy({ group(for:$0) == nil }) else { return }
         for id in clean { pin(id) }
-        groups.append(AppDockGroup(name:AppDockGroup.clean(name),apps:clean))
+        var order = favoriteOrder
+        let group = AppDockGroup(name:AppDockGroup.clean(name),apps:clean)
+        if let index = order.firstIndex(of:.app(clean[0])) { order[index] = .group(group.id) }
+        groups.append(group)
+        saveOrder(order)
     }
 
     mutating func add(_ id:String,to key:UUID) {
@@ -68,14 +81,15 @@ extension AppDockOptions {
         detach(id)
         pin(id)
         if let index = groups.firstIndex(where:{ $0.id == key }) { groups[index].apps.append(id) }
+        saveOrder(favoriteOrder)
     }
 
     mutating func moveIndividual(_ id:String,to index:Int) {
         detach(id)
         let remaining = individualPins.filter { $0 != id }
         let next = remaining.dropFirst(max(0,index)).first
-        pinned.removeAll { $0 == id }
-        pin(id,at:next.flatMap { pinned.firstIndex(of:$0) } ?? pinned.count)
+        pin(id)
+        place([.app(id)],before:next.map(AppDockItem.app))
     }
 }
 
@@ -88,6 +102,7 @@ struct AppDockStyle:Equatable {
     let reveal:TimeInterval
     let hide:TimeInterval
     let groups:[AppDockGroup]
+    let folders:[AppDockFolder]
 
     init(_ options:AppDockOptions) {
         surface = options.surface
@@ -97,5 +112,6 @@ struct AppDockStyle:Equatable {
         reveal = Double(options.revealDelay)/1000
         hide = Double(options.hideDelay)/1000
         groups = options.groups
+        folders = options.folders
     }
 }

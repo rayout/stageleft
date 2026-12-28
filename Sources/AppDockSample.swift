@@ -59,6 +59,8 @@ struct AppDockSample:View {
     private func sample(_ size:CGSize) -> some View {
         var settings = config
         settings.groups = []
+        settings.folders = []
+        settings.savedOrder = nil
         if !vertical { settings.edge = .bottom }
         let scale:CGFloat = vertical ? 0.63:1
         let area = CGRect(x:0,y:0,width:size.width/scale,height:size.height/scale)

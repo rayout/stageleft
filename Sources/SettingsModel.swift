@@ -96,7 +96,7 @@ struct AccessState: Equatable {
                          replacesSystemDock:replacesSystemDock)
         guard control else { return state }
         if #available(macOS 27.3, *) {
-            state.full = Access.allowed(kAXTrustedCheckTargetAllApplications as String)
+            state.full = Access.allowed(Access.PerApp.allApplications())
         } else { state.full = control }
         if options.dock.enabled && !replacesSystemDock { state.dock = Access.readiness("com.apple.dock") }
         guard !state.full else { return state }
@@ -123,6 +123,11 @@ final class SettingsModel: ObservableObject {
     @Published var page = SectionID.general
     @Published var dockSection = AppDockSection.general
     @Published var requestedGroup:UUID?
+    @Published private(set) var copiedDiagnostics = false
+    @Published var menuIssue:Diagnostics.Event?
+    @Published var unavailableNumbers = [Int]()
+    var restoreMenu:()->Void = {}
+    private var copyReset:DispatchWorkItem?
     @Published var access = AccessState()
     @Published var showingAccessHelp = false
     @Published var paused = false
@@ -130,7 +135,10 @@ final class SettingsModel: ObservableObject {
     @Published private var notice: AppNotice?
     var message: String { notice?.description ?? "" }
     @Published var recording = false {
-        didSet { engine.keyboard.recording = recording }
+        didSet {
+            engine.keyboard.recording = recording
+            if oldValue != recording { engine.appDock.refreshNumberKeys() }
+        }
     }
     weak var window: NSWindow?
     var onStatus: (() -> Void)?
@@ -145,6 +153,7 @@ final class SettingsModel: ObservableObject {
         self.prefs = prefs
         self.updates = updates ?? UpdateChecker(defaults:prefs.defaults)
         engine = Switcher(prefs)
+        engine.appDock.numberKeys.changed = { [weak self] in self?.unavailableNumbers = $0 }
         engine.notice = { [weak self] message in
             self?.notice = message
             self?.onStatus?()
@@ -159,14 +168,28 @@ final class SettingsModel: ObservableObject {
 
     func connectSystemDock(_ dock:SystemDock) {
         engine.systemDock = dock
-        dock.failed = { [weak self] problem in self?.engine.notice(problem) }
+        dock.failed = { [weak self] problem in
+            Diagnostics.current?.record(.dockFailed)
+            self?.engine.notice(problem)
+        }
         dock.changed = { [weak self] in self?.refresh() }
     }
 
     func start() {
         engine.start()
+        Diagnostics.current?.record(.engineReady)
         prefs.changed = { [weak self] in self?.changed() }
+        Diagnostics.current?.record(.checkingAccess)
         refresh()
+    }
+
+    func copyDiagnostics() {
+        guard Diagnostics.current?.copy() == true else { NSSound.beep();return }
+        copyReset?.cancel()
+        copiedDiagnostics = true
+        let work = DispatchWorkItem { [weak self] in self?.copiedDiagnostics = false }
+        copyReset = work
+        DispatchQueue.main.asyncAfter(deadline:.now()+2,execute:work)
     }
 
     func changed() {
@@ -203,6 +226,10 @@ final class SettingsModel: ObservableObject {
                 guard let self, self.revision == token else { return }
                 var state = result
                 state.keyboard = self.engine.keyboard.enabled
+                if options.dock.enabled || options.keyboard.enabled {
+                    Diagnostics.current?.record(state.full ? .accessAllowed:state.hasWindowTarget ? .accessLimited:.accessMissing)
+                    Diagnostics.current?.record(!options.requestsImages ? .titlesOnly:state.images ? .captureAllowed:.captureMissing)
+                }
                 self.access = state
                 self.onStatus?()
             }
@@ -233,7 +260,7 @@ final class SettingsModel: ObservableObject {
         if #available(macOS 27.3, *) {
             let ids = access.requestTargets(for:prefs.value,selected:bundles)
             guard !ids.isEmpty else { return }
-            request[kAXTrustedCheckOptionTargetBundleIdentifier as String] = ids
+            request[Access.PerApp.targetKey()] = ids
         }
         _ = AXIsProcessTrustedWithOptions(request as CFDictionary)
         refresh(retry:true)
@@ -277,6 +304,21 @@ final class SettingsModel: ObservableObject {
     }
 
     enum ApplicationPurpose { case access, exclude, protect, pin, dockClick(AppDockOptions.Click) }
+
+    func chooseDockFolders() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = tr("Закрепить","Pin")
+        panel.beginSheetModal(for:window) { [weak self] result in
+            guard let self,result == .OK else { return }
+            var bar = self.prefs.appDock
+            for url in panel.urls where AppDockTile.isFolder(url) { _ = bar.pinFolder(url) }
+            self.prefs.appDock = bar
+        }
+    }
 
     func chooseApplication(_ purpose:ApplicationPurpose) {
         guard let window else { return }

@@ -27,6 +27,7 @@ struct AppDockIcon {
         case .launcher: title = launcherName;symbol = "square.grid.3x3.fill"
         case .more: title = tr("Ещё приложения (\(extra))","More apps (\(extra))");symbol = "ellipsis"
         case .group: title = tr("Группа","Group");symbol = "square.grid.2x2.fill"
+        case .folder: title = tr("Папка","Folder");symbol = "folder.fill"
         case .downloads: title = tr("Загрузки","Downloads");symbol = "folder.fill"
         case .trash: title = tr("Корзина","Trash");symbol = "trash"
         case .app(let id): title = id;symbol = "app"
@@ -70,6 +71,13 @@ final class AppDockTile:NSControl {
     var hot = false { didSet { if oldValue != hot { repaint() } } }
     var emphasis:CGFloat = 0 { didSet { if oldValue != emphasis { repaint() } } }
     private func repaint() { region?.invalidate(frame) }
+    func cancelPress() {
+        guard start != nil || dragging || middleDown else { return }
+        start = nil
+        dragging = false
+        middleDown = false
+        repaint()
+    }
 
     init(_ item:AppDockItem,icon:AppDockIcon,frame:CGRect) {
         self.item = item
@@ -80,6 +88,9 @@ final class AppDockTile:NSControl {
         setAccessibilityLabel(icon.description)
         if case .group = item {
             setAccessibilityHelp(tr("Открыть группу приложений","Open app group"))
+        } else if case .folder = item {
+            setAccessibilityHelp(tr("Нажмите для просмотра файлов. ⌘ и щелчок для Finder.",
+                                    "Click to browse files. Command-click to open in Finder."))
         } else if item == .launcher {
             setAccessibilityHelp(tr("Нажмите, чтобы открыть приложения. Правый щелчок открывает меню панели.",
                                     "Press to open apps. Right-click for Dock options."))
@@ -140,7 +151,7 @@ final class AppDockTile:NSControl {
         repaint()
     }
     override func mouseDragged(with event:NSEvent) {
-        guard let start,item.identifier != nil,let region else { return }
+        guard let start,item.movable,let region else { return }
         let p = event.locationInWindow
         if !dragging && hypot(p.x-start.x,p.y-start.y) < 5 { return }
         dragging = true
@@ -159,7 +170,7 @@ final class AppDockTile:NSControl {
             region.move(item,valid ? window?.convertPoint(toScreen:event.locationInWindow):nil,true,
                         event.modifierFlags.contains(.option))
         } else if valid,containsWindowPoint(start),containsWindowPoint(event.locationInWindow) {
-            if item.identifier != nil,event.modifierFlags.contains(.command) { region.activate(item,.finder) }
+            if item.movable,event.modifierFlags.contains(.command) { region.activate(item,.finder) }
             else { region.activate(item,item.identifier != nil && event.modifierFlags.contains(.option) ? .choose:.click) }
         }
         region.released()
@@ -196,50 +207,12 @@ final class AppDockTile:NSControl {
         return true
     }
 
-    // Only the launcher and group tiles register as destinations. Window
-    // previews elsewhere on the Dock continue the original drag unchanged.
-    private static let appTypes:[NSPasteboard.ReadingOptionKey:Any] = [
-        .urlReadingFileURLsOnly:true,
-        .urlReadingContentsConformToTypes:[UTType.applicationBundle.identifier]
-    ]
-    func appDrag(_ board:NSPasteboard,operations:NSDragOperation) -> NSDragOperation {
-        switch item {
-        case .launcher,.group: break
-        default: return []
-        }
-        let allowed = operations.intersection([.copy,.link,.generic])
-        guard !allowed.isEmpty,let region,region.pinDrop != nil,
-              board.canReadObject(forClasses:[NSURL.self],options:Self.appTypes) else { return [] }
-        region.mergeTarget = item
-        if allowed.contains(.link) { return .link }
-        return allowed.contains(.copy) ? .copy:.generic
+    static func isFolder(_ url:URL) -> Bool {
+        guard url.isFileURL,url.pathExtension.lowercased() != "app",
+              let info = try? url.resourceValues(forKeys:[.isDirectoryKey,.isPackageKey,.isSymbolicLinkKey]) else { return false }
+        return info.isDirectory == true && info.isPackage != true && info.isSymbolicLink != true
     }
-    override func draggingEntered(_ sender:NSDraggingInfo) -> NSDragOperation {
-        appDrag(sender.draggingPasteboard,operations:sender.draggingSourceOperationMask)
-    }
-    override func draggingUpdated(_ sender:NSDraggingInfo) -> NSDragOperation {
-        let next = draggingEntered(sender)
-        if next.isEmpty { clearDrop() }
-        return next
-    }
-    private func clearDrop() {
-        guard let region,region.mergeTarget == item else { return }
-        region.mergeTarget = nil
-        region.released()
-    }
-    override func draggingExited(_ sender:NSDraggingInfo?) { clearDrop() }
-    override func draggingEnded(_ sender:NSDraggingInfo) { clearDrop() }
-    override func prepareForDragOperation(_ sender:NSDraggingInfo) -> Bool { region?.mergeTarget == item }
-    override func performDragOperation(_ sender:NSDraggingInfo) -> Bool {
-        completeAppDrag(sender.draggingPasteboard)
-    }
-    func completeAppDrag(_ board:NSPasteboard) -> Bool {
-        guard let region,region.mergeTarget == item,let accept = region.pinDrop else { return false }
-        defer { clearDrop() }
-        let urls = board.readObjects(forClasses:[NSURL.self],options:Self.appTypes) as? [URL] ?? []
-        let ids = Self.droppedApplications(urls)
-        return !ids.isEmpty && accept(item,ids)
-    }
+
     static func droppedApplications(_ urls:[URL]) -> [String] {
         AppDockOptions.identifiers(urls.compactMap { url -> String? in
             guard url.isFileURL,url.pathExtension.lowercased() == "app",
@@ -290,7 +263,7 @@ final class AppDockTile:NSControl {
         case .right: direction = CGPoint(x:-1,y:0)
         }
         let center = CGPoint(x:bounds.midX+(lift+1)*direction.x,y:bounds.midY+(lift+1)*direction.y)
-        let fade:CGFloat = dragging ? 0.45:(icon.hidden && !over ? 0.64:1)
+        let fade:CGFloat = icon.hidden && !over ? 0.64:1
         if !icon.members.isEmpty {
             let size = dimension*1.22
             let box = CGRect(x:center.x-size/2,y:center.y-size/2,width:size,height:size)
@@ -307,6 +280,18 @@ final class AppDockTile:NSControl {
                 member.image.draw(in:CGRect(x:x,y:y,width:d,height:d),from:.zero,operation:.sourceOver,
                     fraction:member.available ? 1:0.45,respectFlipped:true,hints:nil)
             }
+        } else if case .folder = item {
+            let d = dimension*1.16
+            let box = CGRect(x:center.x-d/2,y:center.y-d*0.39,width:d,height:d*0.74)
+            let tab = NSBezierPath(roundedRect:CGRect(x:box.minX,y:box.midY,width:d*0.46,height:d*0.47),
+                                   xRadius:d*0.10,yRadius:d*0.10)
+            accent.setFill()
+            tab.fill()
+            let shell = NSBezierPath(roundedRect:box,xRadius:d*0.11,yRadius:d*0.11)
+            NSGradient(starting:accent,ending:accent.blended(withFraction:0.22,of:.white) ?? accent)?.draw(in:shell,angle:90)
+            let first = NSAttributedString(string:String(icon.name.prefix(1)).uppercased(),attributes:[
+                .font:NSFont.systemFont(ofSize:d*0.43,weight:.bold),.foregroundColor:Brand.color(dark ? 0x171820:0xffffff)])
+            first.draw(at:CGPoint(x:box.midX-first.size().width/2,y:box.midY-first.size().height/2))
         } else if item == .downloads {
             let d = dimension*1.07
             let box = CGRect(x:center.x-d*0.5,y:center.y-d*0.405,width:d,height:d*0.81)
@@ -417,6 +402,13 @@ final class AppDockStrip:NSView {
     var hover:(AppDockItem?)->Void = { _ in }
     var released:()->Void = {}
     var pinDrop:((AppDockItem,[String])->Bool)?
+    var dropFiles:(([URL],AppDockSlot)->Bool)?
+    private var dragSlot:AppDockSlot?
+    private var lifted:AppDockItem?
+    private var offsets = [AppDockItem:CGPoint]()
+    private var dragSequence:Int?
+    private var droppedURLs = [URL]()
+    var dropping:Bool { dragSlot != nil || mergeTarget != nil || lifted != nil }
 
     init(layout:AppDockLayout,style:Options,icons:[String:AppDockIcon],groups:[UUID:AppDockIcon] = [:],sample:Bool = false) {
         layoutInfo = layout
@@ -438,17 +430,15 @@ final class AppDockStrip:NSView {
         artwork.frame = bounds
         artwork.setAccessibilityElement(false)
         addSubview(artwork)
+        if !sample { registerForDraggedTypes([.fileURL]) }
         for (item,box) in layout.cells {
             var data = item.identifier.flatMap { icons[$0] }
             if case .group(let key) = item { data = groups[key] }
+            if case .folder(let key) = item,let folder = layout.style.folders.first(where:{ $0.id == key }) {
+                data = AppDockIcon(name:folder.name,image:NSImage(systemSymbolName:"folder.fill",accessibilityDescription:nil) ?? Brand.icon,pinned:true)
+            }
             let icon = data ?? AppDockIcon.utility(item,launcherName:layout.launcherName,extra:layout.overflow.count)
             let tile = AppDockTile(item,icon:icon,frame:box)
-            if !sample {
-                switch item {
-                case .launcher,.group: tile.registerForDraggedTypes([.fileURL])
-                default: break
-                }
-            }
             tiles[item] = tile
             addSubview(tile)
         }
@@ -457,6 +447,94 @@ final class AppDockStrip:NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         artwork.needsDisplay = true
+    }
+
+    func clearInsertion() {
+        dragSequence = nil
+        droppedURLs = []
+        suggest(slot:nil)
+    }
+
+    func suggest(slot:AppDockSlot?,moving:AppDockItem? = nil,merge:AppDockItem? = nil) {
+        guard lifted != moving || mergeTarget != merge || dragSlot != slot else { return }
+        lifted = moving
+        mergeTarget = merge
+        dragSlot = slot
+        insertion = slot?.line
+        offsets.removeAll(keepingCapacity:true)
+        artwork.needsDisplay = true
+        guard let slot else { return }
+        let boxes = layoutInfo.cells.filter { $0.item.movable }
+        let hasSource = boxes.contains { $0.item == moving }
+        let others = boxes.filter { $0.item != moving }
+        if hasSource,boxes.indices.contains(slot.index) {
+            let gap = boxes[slot.index].rect
+            insertion = layoutInfo.vertical ?
+                CGRect(x:gap.minX+5,y:gap.midY-1.5,width:gap.width-10,height:3):
+                CGRect(x:gap.midX-1.5,y:gap.minY+5,width:3,height:gap.height-10)
+        }
+        for (index,cell) in others.enumerated() {
+            if hasSource {
+                let box = boxes[index+(index >= slot.index ? 1:0)].rect
+                offsets[cell.item] = CGPoint(x:box.minX-cell.rect.minX,y:box.minY-cell.rect.minY)
+            } else if index == slot.index || index == slot.index-1 {
+                let n:CGFloat = index == slot.index ? 5:-5
+                offsets[cell.item] = layoutInfo.vertical ? CGPoint(x:0,y:-n):CGPoint(x:n,y:0)
+            }
+        }
+    }
+
+    // One destination spans the gaps as well as the buttons. Never accept a
+    // move operation: the app or directory stays in its original location.
+    func fileDrag(_ board:NSPasteboard,operations:NSDragOperation,at point:CGPoint,sequence:Int) -> NSDragOperation {
+        let allowed = operations.intersection([.copy,.link,.generic])
+        guard !allowed.isEmpty,dropFiles != nil,let slot = layoutInfo.slot(at:point) else { endDrop();return [] }
+        if dragSequence != sequence {
+            dragSequence = sequence
+            let files = board.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] ?? []
+            droppedURLs = !files.isEmpty && files.count == board.pasteboardItems?.count &&
+                files.allSatisfy({ $0.pathExtension.lowercased() == "app" || AppDockTile.isFolder($0) }) ? files:[]
+        }
+        guard !droppedURLs.isEmpty else { return [] }
+        var target:AppDockItem?
+        if droppedURLs.allSatisfy({ $0.pathExtension.lowercased() == "app" }),let item = layoutInfo.item(at:point),
+           let box = layoutInfo.rect(for:item),box.insetBy(dx:box.width*0.2,dy:box.height*0.2).contains(point) {
+            switch item {
+            case .launcher,.group: target = item
+            default: break
+            }
+        }
+        suggest(slot:target == nil ? slot:nil,merge:target)
+        if allowed.contains(.link) { return .link }
+        return allowed.contains(.copy) ? .copy:.generic
+    }
+
+    override func draggingEntered(_ sender:NSDraggingInfo) -> NSDragOperation {
+        guard let window else { return [] }
+        return fileDrag(sender.draggingPasteboard,operations:sender.draggingSourceOperationMask,
+                        at:window.convertPoint(toScreen:sender.draggingLocation),sequence:sender.draggingSequenceNumber)
+    }
+    override func draggingUpdated(_ sender:NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+    private func endDrop() {
+        guard dragSequence != nil else { return }
+        clearInsertion()
+        released()
+    }
+    override func draggingExited(_ sender:NSDraggingInfo?) { endDrop() }
+    override func draggingEnded(_ sender:NSDraggingInfo) { endDrop() }
+    override func prepareForDragOperation(_ sender:NSDraggingInfo) -> Bool {
+        !draggingEntered(sender).isEmpty && dropping
+    }
+    override func performDragOperation(_ sender:NSDraggingInfo) -> Bool { completeDrop(sender.draggingSequenceNumber) }
+    func completeDrop(_ sequence:Int) -> Bool {
+        guard dragSequence == sequence,!droppedURLs.isEmpty else { return false }
+        defer { endDrop() }
+        if let item = mergeTarget {
+            let ids = AppDockTile.droppedApplications(droppedURLs)
+            return ids.count == droppedURLs.count && pinDrop?(item,ids) == true
+        }
+        guard let slot = dragSlot else { return false }
+        return dropFiles?(droppedURLs,slot) == true
     }
     func invalidate(_ rect:CGRect) {
         artwork.setNeedsDisplay(rect.insetBy(dx:-7,dy:-7))
@@ -535,10 +613,11 @@ final class AppDockStrip:NSView {
             for line in layoutInfo.separators { line.fill() }
         }
         for (item,box) in layoutInfo.cells where dirtyRect.intersects(box.insetBy(dx:-7,dy:-7)) {
-            guard let tile = tiles[item] else { continue }
+            guard item != lifted,let tile = tiles[item] else { continue }
+            let shift = offsets[item] ?? .zero
             NSGraphicsContext.saveGraphicsState()
             let matrix = NSAffineTransform()
-            matrix.translateX(by:box.minX,yBy:box.minY)
+            matrix.translateX(by:box.minX+shift.x,yBy:box.minY+shift.y)
             matrix.concat()
             tile.paint()
             NSGraphicsContext.restoreGraphicsState()

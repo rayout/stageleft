@@ -69,6 +69,13 @@ extension AppDock {
             host.groupPanel.show(key,on:host)
             return
         }
+        if case .folder(let key) = item,let folder = engine.prefs.appDock.folders.first(where:{ $0.id == key }) {
+            if gesture == .finder {
+                host.groupPanel.close()
+                open(folder.url)
+            } else { host.groupPanel.show(folder,on:host) }
+            return
+        }
         host.groupPanel.close()
         switch item {
         case .launcher: openLauncher(engine.prefs.appDock.launcher)
@@ -110,44 +117,91 @@ extension AppDock {
         return true
     }
 
-    func move(_ id:String,point:CGPoint?,finished:Bool,on host:AppDockHost,combine:Bool = false) {
-        host.strip.insertion = nil
-        host.strip.mergeTarget = nil
-        guard enabled,let options = engine?.prefs.appDock,let point,
-              options.pinned.contains(id) || running[id]?.isTerminated == false else { return }
+    func insert(_ files:[URL],at slot:AppDockSlot) -> Bool {
+        guard enabled,let engine,!files.isEmpty else { return false }
+        var config = engine.prefs.appDock
+        var items = [AppDockItem]()
+        for url in files {
+            if let id = AppDockTile.droppedApplications([url]).first {
+                config.detach(id)
+                config.pin(id)
+                items.append(.app(id))
+            } else {
+                guard AppDockTile.isFolder(url),let folder = config.pinFolder(url) else { return false }
+                items.append(folder)
+            }
+        }
+        // Never reinterpret a document as a shortcut or perform a partial drop.
+        guard Set(items).count == items.count else { return false }
+        config.place(items,before:slot.before)
+        config.normalize()
+        for item in items { inlineAfter[item] = slot.inFavorites ? nil:slot.afterRunning }
+        if config != engine.prefs.appDock { engine.prefs.appDock = config }
+        else { rearrange() }
+        return true
+    }
+
+    func move(_ item:AppDockItem,point:CGPoint?,finished:Bool,on host:AppDockHost,combine:Bool = false) {
+        if finished { host.drag.end(on:host) }
+        guard enabled,let options = engine?.prefs.appDock,let point,item.movable,
+              hosts.contains(where:{ $0 === host }),host.strip.tiles[item] != nil else { return }
         let target = host.layout.item(at:point)
-        if case .group(let key) = target {
-            guard options.group(for:id)?.id != key else { return }
-            if finished { edit { $0.add(id,to:key) } }
-            else { host.strip.mergeTarget = target }
+        func preview(_ text:String?,_ position:AppDockSlot? = nil,merge:AppDockItem? = nil) {
+            host.strip.suggest(slot:position,moving:item,merge:merge)
+            host.drag.show(item,on:host,at:point,title:text)
+        }
+        guard let slot = host.layout.slot(at:point,removing:item) else {
+            if !finished { preview(tr("Отмена","Cancel")) }
             return
         }
-        if combine {
-            guard case .app(let other) = target,id != other,options.group(for:id) == nil,
-                  options.group(for:other) == nil else { return }
-            if finished { edit { $0.makeGroup([other,id]) } }
-            else { host.strip.mergeTarget = target }
+        if let id = item.identifier {
+            guard options.pinned.contains(id) || running[id]?.isTerminated == false else { return }
+            if case .group(let key) = target,let box = host.layout.rect(for:.group(key)),
+               box.insetBy(dx:box.width*0.2,dy:box.height*0.2).contains(point),options.group(for:id)?.id != key {
+                if finished { edit { $0.add(id,to:key) } }
+                else { preview(tr("В группу","Add to group"),merge:target) }
+                return
+            }
+            if combine {
+                guard case .app(let other) = target,id != other,options.group(for:id) == nil,
+                      options.group(for:other) == nil else {
+                    if !finished { preview(tr("Отмена","Cancel")) }
+                    return
+                }
+                if finished { edit { $0.makeGroup([other,id]) } }
+                else { preview(tr("Создать группу","Create group"),merge:target) }
+                return
+            }
+            let pinned = host.layout.favorites.contains(item)
+            // A running grouped app has a separate launch tile. Reordering
+            // that tile in the running area must not dissolve its group.
+            let inline = inlineAfter[item] != nil
+            let enteringLive = !slot.inFavorites && (!inline || !pinned)
+            if enteringLive {
+                if finished {
+                    if pinned { edit { $0.unpin(id) } }
+                    reorder(id,before:slot.nextRunning)
+                } else {
+                    preview(pinned ? tr("Открепить","Unpin"):tr("Переместить","Move"),slot)
+                }
+                return
+            }
+        }
+        if !finished {
+            let text = host.layout.favorites.contains(item) ? tr("Переместить","Move"):tr("Закрепить","Pin to Dock")
+            preview(text,slot)
             return
         }
-        let pins = options.individualPins
-        guard let index = host.layout.insertBefore(id,at:point,pins:pins) else { return }
-        if finished {
-            edit { $0.moveIndividual(id,to:index) }
-            return
+        var config = options
+        if let id = item.identifier {
+            config.detach(id)
+            config.pin(id)
         }
-        let remaining = pins.filter { $0 != id }
-        let before = remaining.dropFirst(index).first
-        let box = before.flatMap { host.strip.tiles[.app($0)]?.frame }
-        let tail = remaining.prefix(index).reversed().compactMap { host.strip.tiles[.app($0)]?.frame }.first
-        let lastGroup = options.groups.reversed().compactMap { host.strip.tiles[.group($0.id)]?.frame }.first
-        let previous = tail ?? lastGroup ?? host.strip.tiles[.launcher]!.frame
-        if host.layout.vertical {
-            let y = box.map { $0.maxY } ?? previous.minY
-            host.strip.insertion = CGRect(x:11,y:y-1.5,width:host.window.frame.width-22,height:3)
-        } else {
-            let x = box.map { $0.minX } ?? previous.maxX
-            host.strip.insertion = CGRect(x:x-1.5,y:11,width:3,height:host.window.frame.height-22)
-        }
+        let prior = inlineAfter[item]
+        inlineAfter[item] = slot.inFavorites ? nil:slot.afterRunning
+        config.place([item],before:slot.before)
+        if config != options { engine?.prefs.appDock = config }
+        else if prior != inlineAfter[item] { rearrange() }
     }
 
     private func groupActions(for id:String,in list:NSMenu) {
@@ -253,8 +307,15 @@ extension AppDock {
                 row.image?.size = CGSize(width:18,height:18)
                 list.addItem(row)
             }
+        } else if case .folder(let key) = item,let folder = engine.prefs.appDock.folders.first(where:{ $0.id == key }) {
+            add(tr("Открыть в Finder","Open in Finder")) { [weak self] in self?.open(folder.url) }
+            add(tr("Открепить","Unpin")) { [weak self] in self?.edit { $0.removeFolder(key) } }
         } else if item == .more {
             for extra in host.layout.overflow {
+                if case .folder(let key) = extra,let folder = engine.prefs.appDock.folders.first(where:{ $0.id == key }) {
+                    add(folder.name) { [weak self] in self?.open(folder.url) }
+                    continue
+                }
                 if case .group(let key) = extra,let group = groupIcons[key] {
                     let choices = NSMenu()
                     for member in group.members {

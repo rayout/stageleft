@@ -307,6 +307,7 @@ final class Thumbnails {
                 }
                 self.loading(false,for:id)
                 if model.cards[index].image != nil { self.onReady(id) }
+                else { Diagnostics.current?.record(.imageFailed) }
                 self.pump()
             }
         }

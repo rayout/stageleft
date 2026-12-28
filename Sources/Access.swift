@@ -2,6 +2,20 @@ import AppKit
 import ApplicationServices
 
 enum Access {
+    // Both constants are weak imports. With whole-module optimization a
+    // loop can load them before an inlined availability check, dereferencing
+    // a null symbol on older macOS releases. Keep the loads out of callers.
+    @available(macOS 27.3, *)
+    enum PerApp {
+        @inline(never) static func targetKey() -> String {
+            kAXTrustedCheckOptionTargetBundleIdentifier as String
+        }
+
+        @inline(never) static func allApplications() -> String {
+            kAXTrustedCheckTargetAllApplications as String
+        }
+    }
+
     enum Readiness: Equatable {
         case allowed, missing, refused, unavailable
 
@@ -17,9 +31,7 @@ enum Access {
 
     static func allowed(_ bundle: String) -> Bool {
         if #available(macOS 27.3, *) {
-            return AXIsProcessTrustedWithOptions([
-                kAXTrustedCheckOptionTargetBundleIdentifier as String: bundle
-            ] as CFDictionary)
+            return AXIsProcessTrustedWithOptions([PerApp.targetKey():bundle] as CFDictionary)
         }
         return AXIsProcessTrusted()
     }

@@ -1,17 +1,19 @@
 {
-  "version": "0.3.3",
+  "version": "0.3.4",
   "ru": {
-    "summary": "Одна панель вместо двух",
+    "summary": "Исправлен запуск. Панель стала быстрее",
     "items": [
-      "Панель StageLeft теперь скрывает Dock macOS. Чтобы оставить обе панели, откройте «Панель → Основное».",
-      "При выключении панели, паузе или выходе из StageLeft возвращаются прежние настройки Dock."
+      "Исправлен сбой при предзагрузке превью на старых версиях macOS.",
+      "Панель быстрее возвращается при смене рабочего стола. Исправили пропадающие превью и счётчик окон.",
+      "Перетаскивайте значки, группы и папки. В разделе «Действия» можно включить запуск по цифрам 1–9."
     ]
   },
   "en": {
-    "summary": "One Dock at a time",
+    "summary": "Startup fix and a faster App Dock",
     "items": [
-      "The StageLeft Dock now hides the macOS Dock. To keep both, go to App Dock → General.",
-      "Turn off the StageLeft Dock, pause or quit StageLeft to restore your Dock settings."
+      "Fixed a crash when preloading window previews at startup on older versions of macOS.",
+      "App Dock comes back faster when you switch Spaces. Hover previews and window counts are more reliable.",
+      "Drag apps, groups and folders into place. Turn on number shortcuts in App Dock → Actions."
     ]
   }
 }
