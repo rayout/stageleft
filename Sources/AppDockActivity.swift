@@ -73,6 +73,74 @@ struct AppDockActivity:Equatable {
         if fullScreen { return display.contains(CGPoint(x:focused.midX,y:focused.midY)) }
         return focused.intersects(bar.insetBy(dx:-4,dy:-4))
     }
+
+    func hides(_ mode:AppDockOptions.Visibility,bar:CGRect,display:CGRect,primaryTop:CGFloat,
+               fullScreens:[AppDockFullScreen]) -> Bool {
+        if mode == .edge || fullScreens.contains(where:{ $0.display == display }) { return true }
+        return (mode == .smart || fullScreen) && obscures(bar,on:display,primaryTop:primaryTop)
+    }
+}
+
+// Focus belongs to one application, but each display can have its own
+// full-screen Space. Keep the screen in AppKit coordinates and compare the
+// usable area, AX windows and WindowServer bounds in top-left coordinates.
+struct AppDockFullScreen:Equatable {
+    typealias Display = (frame:CGRect,area:CGRect)
+    let display:CGRect
+    let pid:pid_t
+    let window:CGWindowID
+
+    static func read(_ displays:[Display],owners:[pid_t:NSRunningApplication],front:pid_t?,
+                     focus:AppDockActivity?,previous:[Self]) -> [Self] {
+        // Focus can change before the old Space leaves the display.
+        // Only visible surfaces can confirm which screen is still occupied.
+        guard !displays.isEmpty,!owners.isEmpty else { return [] }
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
+            kCGNullWindowID) as? [[String:Any]] else { return previous }
+        var windows = [pid_t:[AXUIElement]]()
+        return visible(displays,rows:rows) { candidate,bounds in
+            let pid = candidate.pid
+            guard let app = owners[pid],!app.isTerminated,!app.isHidden else { return false }
+            if pid == front,let focus,WindowImageRef.sameFrame(focus.focused,bounds) { return focus.fullScreen }
+            // Only inspect apps with a screen-sized surface. A maximized
+            // document can have exactly the same bounds as a full-screen one.
+            if windows[pid] == nil {
+                guard let bundle = app.bundleIdentifier,Access.allowed(bundle) else { return false }
+                let ax = Access.element(pid)
+                AXUIElementSetMessagingTimeout(ax,0.08)
+                windows[pid] = ax.windows
+            }
+            let known = previous.contains(candidate)
+            for window in windows[pid] ?? [] {
+                AXUIElementSetMessagingTimeout(window,0.08)
+                guard let full = window.read("AXFullScreen",as:Bool.self),full || known else { continue }
+                if WindowImageRef.sameFrame(window.rect,bounds) { return full }
+            }
+            // A temporarily unresponsive app must still own the very same
+            // on-screen window. An old Space or a new window cannot inherit it.
+            return known
+        }
+    }
+
+    static func visible(_ displays:[Display],rows:[[String:Any]],
+                        confirmed:(Self,CGRect)->Bool) -> [Self] {
+        var result = [Self]()
+        for row in rows {
+            if result.count == displays.count { break }
+            guard row[kCGWindowLayer as String] as? Int == 0,
+                  row[kCGWindowIsOnscreen as String] as? Bool != false,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+                  let id = row[kCGWindowNumber as String] as? CGWindowID,id != kCGNullWindowID,
+                  let data = row[kCGWindowBounds as String] as? [String:Any],
+                  let rect = CGRect(dictionaryRepresentation:data as CFDictionary),
+                  let screen = displays.first(where:{ rect.contains($0.area.insetBy(dx:1,dy:1)) }),
+                  !result.contains(where:{ $0.display == screen.frame }) else { continue }
+            let candidate = Self(display:screen.frame,pid:pid,window:id)
+            if confirmed(candidate,rect) { result.append(candidate) }
+        }
+        return result
+    }
 }
 
 // Closing several AppKit documents can block the AX server longer than

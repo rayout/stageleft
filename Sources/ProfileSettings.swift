@@ -24,6 +24,21 @@ extension SettingsView {
                     }
                 }
                 rule()
+                let group = tr("Переключать окна всей группы","Switch through group windows")
+                let keys = prefs.value.shortcut
+                let key = keys.key == 50 && keys.label == Shortcut().label ?
+                    tr("клавишу слева от 1","the key to the left of 1"):keys.keyLabel
+                let groupHint = prefs.appDock.enabled ?
+                    tr("Удерживайте \(keys.modifierSymbols) и нажимайте \(key). Сначала идут окна текущего приложения, затем остальные окна группы.",
+                       "Hold \(keys.modifierSymbols) and press \(key) repeatedly. Cycle through this app’s windows first, then the rest of the group.") :
+                    tr("Сначала включите панель StageLeft и объедините приложения в группу.",
+                       "Enable App Dock and group your apps first.")
+                row(group,profile.wrappedValue.enabled ? groupHint :
+                    tr("Сначала включите переключение окон клавишами.","Enable keyboard switching first.")) {
+                    toggle($prefs.appDock.keyboardGroupWindows,name:group)
+                        .disabled(!profile.wrappedValue.enabled || !prefs.appDock.enabled)
+                }
+                rule()
                 let apps = tr("Переключать приложения","Switch apps")
                 row(apps,profile.wrappedValue.enabled ? prefs.value.applicationShortcut.hint :
                     tr("Сначала включите переключение окон клавишами.","Enable keyboard switching first.")) {

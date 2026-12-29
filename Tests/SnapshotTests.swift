@@ -137,8 +137,10 @@ import AppKit
             compareAudit(count:96)
         }
         let original = CGSize(width:1280,height:800)
-        precondition(PreviewWindow.canReplace(image(2),original:original,previous:1024))
-        precondition(!PreviewWindow.canReplace(image(2,blank:true),original:original,previous:1024))
+        let full = image(2,width:1800,height:1125)
+        precondition(PreviewWindow.canReplace(full,original:original,previous:1800))
+        precondition(!PreviewWindow.canReplace(image(2),original:original,previous:1800))
+        precondition(!PreviewWindow.canReplace(image(2,width:1800,height:1125,blank:true),original:original,previous:1800))
         precondition(!PreviewWindow.canReplace(image(2,width:192,height:120),original:original,previous:1024))
         precondition(!PreviewWindow.canReplace(image(2,width:1024,height:990),original:original,previous:1024))
         precondition(!PreviewWindow.canReplace(image(2,width:480,height:300),

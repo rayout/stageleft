@@ -81,10 +81,12 @@ struct Shortcut: Codable, Equatable {
     var key: UInt16 = 50
     var modifiers: UInt64 = command
     var label = "\u{60}"
-    var display: String {
+    var modifierSymbols:String {
         [(Self.control, "⌃"),(Self.option,"⌥"),(Self.command,"⌘")]
-            .filter { modifiers & $0.0 != 0 }.map { $0.1 }.joined() + "  " + (key == 49 ? tr("Пробел","Space"):label)
+            .filter { modifiers & $0.0 != 0 }.map { $0.1 }.joined()
     }
+    var keyLabel:String { key == 49 ? tr("Пробел","Space"):label }
+    var display:String { modifierSymbols + "  " + keyLabel }
     var valid: Bool {
         guard modifiers != 0, modifiers & (Self.mask & ~Self.shift) == modifiers,
               ![36,48,53,54,55,56,57,58,59,60,61,62,63,76,123,124,125,126].contains(key)

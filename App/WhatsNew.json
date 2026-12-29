@@ -1,19 +1,19 @@
 {
-  "version": "0.3.4",
+  "version": "0.3.5",
   "ru": {
-    "summary": "Исправлен запуск. Панель стала быстрее",
+    "summary": "Превью и переключение окон в группах",
     "items": [
-      "Исправлен сбой при предзагрузке превью на старых версиях macOS.",
-      "Панель быстрее возвращается при смене рабочего стола. Исправили пропадающие превью и счётчик окон.",
-      "Перетаскивайте значки, группы и папки. В разделе «Действия» можно включить запуск по цифрам 1–9."
+      "В разделе «Панель → Действия» можно включить превью групп, убрать дубли значков и поставить недавние приложения первыми.",
+      "В разделе «Клавиатура» включите «Переключать окна всей группы». Сначала идут окна текущего приложения.",
+      "⌘1–9 теперь работает и с группами. Нажмите ещё раз для перехода к следующему окну."
     ]
   },
   "en": {
-    "summary": "Startup fix and a faster App Dock",
+    "summary": "Preview and switch windows in groups",
     "items": [
-      "Fixed a crash when preloading window previews at startup on older versions of macOS.",
-      "App Dock comes back faster when you switch Spaces. Hover previews and window counts are more reliable.",
-      "Drag apps, groups and folders into place. Turn on number shortcuts in App Dock → Actions."
+      "In App Dock → Actions, enable group previews, hide duplicate icons or put recent apps first.",
+      "Turn on “Switch through group windows” in Keyboard. The current app’s windows come first.",
+      "⌘1–9 now works with groups too. Press again to switch to the next window."
     ]
   }
 }

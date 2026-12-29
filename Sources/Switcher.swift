@@ -11,6 +11,17 @@ final class Switcher {
     var systemDock:SystemDock?
     var replacesSystemDock:Bool { systemDock?.replaced == true }
     private var dockCycle = AppDockCycle()
+    private struct NumberedGroup {
+        let group:AppDockGroup
+        let slot:Int
+        let front:NSRunningApplication?
+        let inFlight:WindowID?
+        var presses = 1
+        var keyCount:UInt32
+    }
+    private var numberRequest:NumberedGroup?
+    private var numberGroupID:UUID?
+    private var numberCycle = AppDockCycle()
     private var escapeMonitor: Any?
     let observer = FocusObserver()
     var paused = false
@@ -37,6 +48,10 @@ final class Switcher {
     private var anchor: Anchor?
     private var origin: Candidate?
     private var sessionOwner: NSRunningApplication?
+    // Freeze the app order for one hover or key hold. Activation updates
+    // recency only for the next picker.
+    private var windowGroup:(id:UUID,name:String,order:[String])?
+    private var remainingGroup:(apps:ArraySlice<NSRunningApplication>,rows:[Candidate])?
     private var steps = [Int]()
     private var arrows = [UInt16]()
     private var released = false
@@ -51,7 +66,8 @@ final class Switcher {
             guard let self, self.isRunning, self.picker.model.windowFilter == nil,
                   let app = self.front, app.isActive, let bundle = app.bundleIdentifier,
                   self.prefs.value.allows(.keyboard,bundle) else { return false }
-            return self.eligible || self.activation.canReturn(to:bundle)
+            return self.eligible || self.activation.canReturn(to:bundle) ||
+                (self.observer.pid == app.processIdentifier && self.appDock.hasOtherGroupWindow(for:bundle))
         }
         keyboard.acceptApps = { [weak self] in
             guard let self, self.isRunning, self.picker.model.windowFilter == nil, self.prefs.value.switchesApps,
@@ -178,6 +194,14 @@ final class Switcher {
         prefs.changed = { [weak self] in self?.configure() }
         prefs.dockChanged = { [weak self] prior in
             guard let self else { return }
+            if self.numberRequest != nil { self.cancel() }
+            if prior.groups != self.prefs.appDock.groups || prior.recentGroupsFirst != self.prefs.appDock.recentGroupsFirst {
+                self.numberGroupID = nil
+            }
+            if self.windowGroup != nil,self.source == .keyboard,
+               prior.groups != self.prefs.appDock.groups || prior.keyboardGroupWindows != self.prefs.appDock.keyboardGroupWindows {
+                self.cancel()
+            }
             if prior.enabled != self.prefs.appDock.enabled || self.appDock.hosts.isEmpty == self.appDock.enabled { self.configure() }
             else { self.appDock.settingsChanged(from:prior) }
         }
@@ -207,6 +231,8 @@ final class Switcher {
         closeRequest = nil
         cancel()
         activation.cancel()
+        numberGroupID = nil
+        numberCycle = AppDockCycle()
         let settings = prefs.value
         if !isRunning || !AXIsProcessTrusted() { pins = WindowPins() }
         else { pins.restrict(to:settings) }
@@ -254,7 +280,6 @@ final class Switcher {
         focusRevision &+= 1
         let app = NSWorkspace.shared.frontmostApplication
         front = app
-        appDock.focusChanged(app)
         appDock.refresh()
         refreshHistory()
         picker.thumbnails.memory.focus(isRunning ? app : nil)
@@ -309,6 +334,9 @@ final class Switcher {
         session = nil
         source = nil
         sessionOwner = nil
+        windowGroup = nil
+        remainingGroup = nil
+        numberRequest = nil
         anchor = nil
         origin = nil
         entries.removeAll()
@@ -323,6 +351,7 @@ final class Switcher {
     }
 
     private func receive(_ command:KeyCommand) {
+        if numberRequest != nil { cancel(keepingFilter:true) }
         if picker.model.windowFilter != nil {
             if case .cancel = command { cancel() }
             return
@@ -354,7 +383,8 @@ final class Switcher {
             } else {
                 steps.append(delta)
                 reveal = true
-                if session != nil { move(delta); showIfNeeded() }
+                if session != nil { move(delta) }
+                showIfNeeded()
             }
         case .finish:
             if applications != nil { confirmApplication();return }
@@ -362,12 +392,17 @@ final class Switcher {
             guard source == .keyboard else { return }
             released = true
             if session != nil { confirm() }
+            else if let pending = remainingGroup {
+                remainingGroup = nil
+                finishGroup(pending.rows)
+            }
         case .cancel: cancel()
         case .arrow(let key):
             guard source == .keyboard else { return }
             if applications != nil { navigateApplications(command);return }
             reveal = true
-            if session != nil { showIfNeeded(); navigate(key) } else { arrows.append(key) }
+            if session != nil { showIfNeeded(); navigate(key) }
+            else { arrows.append(key);showIfNeeded() }
         }
     }
 
@@ -426,20 +461,145 @@ final class Switcher {
     }
 
     func hover(_ app:NSRunningApplication, at anchor:Anchor,preparing:Bool = false,fileDrag:Bool = false) {
-        guard isRunning, !keyboardBusy, !activation.busy, let bundle = app.bundleIdentifier,
-              prefs.value.allows(.dock,bundle) else { return }
-        guard Access.allowed(bundle) else { Diagnostics.current?.record(.noAccess);return }
+        hover(.app(app),at:anchor,preparing:preparing,fileDrag:fileDrag)
+    }
+
+    func hover(_ target:DockHoverTarget,at anchor:Anchor,preparing:Bool = false,fileDrag:Bool = false) {
+        guard isRunning,!keyboardBusy,!activation.busy else { return }
+        switch target {
+        case .app(let app):
+            guard anchor.group == nil,let bundle = app.bundleIdentifier,prefs.value.allows(.dock,bundle) else { return }
+            guard Access.allowed(bundle) else { Diagnostics.current?.record(.noAccess);return }
+            cancel()
+            picker.model.fileDrag = fileDrag
+            begin(app,anchor:anchor,step:nil,preparing:preparing)
+        case .group(let key):
+            guard anchor.appDock,let group = anchor.group,group.id == key else { return }
+            let apps = appDock.groupApps(key)
+            guard !apps.isEmpty else { return }
+            cancel()
+            picker.model.fileDrag = fileDrag
+            source = .dock
+            self.anchor = anchor
+            reveal = !preparing
+            started = ProcessInfo.processInfo.systemUptime
+            windowGroup = (key,group.name,apps.compactMap(\.bundleIdentifier))
+            scanGroup(apps[...],rows:[])
+        }
+    }
+
+    // Number shortcuts work independently of hover previews and the window
+    // switcher. Coalesce taps while AX is reading the group's windows.
+    func cycleNumberedGroup(_ key:UUID,slot:Int) {
+        guard let group = prefs.appDock.groups.first(where:{ $0.id == key }) else { return }
+        let count = CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown)
+        let front = NSWorkspace.shared.frontmostApplication
+        if var pending = numberRequest,pending.group == group,pending.slot == slot,pending.front == front {
+            pending.presses += 1
+            pending.keyCount = count
+            numberRequest = pending
+            return
+        }
+        let target = activation.targetID
+        if let target {
+            guard numberGroupID == key,numberCycle.last == target else { return }
+            activation.cancel()
+        }
         cancel()
-        picker.model.fileDrag = fileDrag
-        begin(app,anchor:anchor,step:nil,preparing:preparing)
+        dock.suppress()
+        if numberGroupID != key { numberGroupID = key;numberCycle = AppDockCycle() }
+        numberRequest = NumberedGroup(group:group,slot:slot,front:front,inFlight:target,keyCount:count)
+        let apps = appDock.groupOrder(group).compactMap { appDock.running[$0] }
+        scanGroup(apps[...],rows:[])
+    }
+
+    private func finishNumberedGroup(_ request:NumberedGroup,windows:[Candidate]) {
+        numberRequest = nil
+        let front = NSWorkspace.shared.frontmostApplication
+        guard appDock.enabled,!keyboard.recording,prefs.appDock.numberKeys != .off,
+              !appDock.hosts.contains(where:\.engaged),let host = appDock.hosts.first,
+              host.layout.numberedItems.firstIndex(of:.group(request.group.id)) == request.slot,
+              prefs.appDock.groups.contains(request.group),
+              request.keyCount == CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown),
+              front == request.front || (request.inFlight != nil && request.inFlight?.pid == front?.processIdentifier)
+        else { return }
+        let rows = windows.filter(\.selectable)
+        let focused = rows.first(where:\.selected)
+        let next = numberCycle.next(rows.map(\.id),current:request.inFlight ?? focused?.id,
+            now:ProcessInfo.processInfo.systemUptime,presses:request.presses)
+        guard let next else {
+            // Leave the choice to the user when nothing is open.
+            if !host.window.isVisible { host.window.orderFrontRegardless() }
+            host.groupPanel.show(request.group.id,on:host)
+            appDock.resume()
+            return
+        }
+        guard next != focused?.id,let target = rows.first(where:{ $0.id == next }),
+              let id = target.app.bundleIdentifier,prefs.value.allowsDockClick(id),Access.allowed(id) else { return }
+        activation.open(target,from:focused)
+    }
+
+    // The catalog owns AX identities on one serial queue. Reuse its cancellable
+    // scan per member and publish once so cards never shift under the pointer.
+    private func scanGroup(_ remaining:ArraySlice<NSRunningApplication>,rows:[Candidate]) {
+        let numbered = numberRequest != nil
+        guard let source = numbered ? Invocation.dock : self.source else { return }
+        guard let app = remaining.first else { finishGroup(rows);return }
+        // A quick forward tap needs only the first available alternative.
+        // Wait for a hold or second press before querying any further apps.
+        if source == .keyboard,!reveal,steps == [1],rows.contains(where:{ $0.selectable && !$0.selected && !$0.app.isTerminated }) {
+            if released { finishGroup(rows) }
+            else { remainingGroup = (remaining,rows) }
+            return
+        }
+        guard !app.isTerminated,let bundle = app.bundleIdentifier,
+              numbered ? prefs.value.allowsDockClick(bundle) : prefs.value.allows(source,bundle) else {
+            scanGroup(remaining.dropFirst(),rows:rows)
+            return
+        }
+        scan(app,style:numbered ? .list:prefs.value.profile(source,for:bundle).style) { me,snapshot,allowed in
+            if source == .dock,allowed { me.appDock.confirmCount(snapshot.windows.count,for:app) }
+            me.scanGroup(remaining.dropFirst(),rows:rows + snapshot.windows)
+        }
+    }
+
+    private func finishGroup(_ rows:[Candidate]) {
+        let windows = rows.filter { !$0.app.isTerminated }
+        if let request = numberRequest { finishNumberedGroup(request,windows:windows);return }
+        if source == .keyboard,windows.allSatisfy({ $0.app.bundleIdentifier == sessionOwner?.bundleIdentifier }) {
+            windowGroup = nil
+        }
+        load(Snapshot(windows:windows,current:windows.first(where:\.selected)?.id))
+    }
+
+    private var groupAccess:Bool {
+        guard let source,let key = windowGroup?.id,appDock.enabled,
+              let group = prefs.appDock.groups.first(where:{ $0.id == key }) else { return false }
+        if source == .keyboard {
+            guard prefs.appDock.keyboardGroupWindows,let owner = sessionOwner,owner.isActive,
+                  let id = owner.bundleIdentifier,group.apps.contains(id),prefs.value.allows(.keyboard,id) else { return false }
+        } else if !usingAppDock() || !prefs.appDock.groupPreviews { return false }
+        return Set(entries.compactMap { $0.app.bundleIdentifier }).allSatisfy {
+            group.apps.contains($0) && prefs.value.allows(source,$0) && Access.allowed($0)
+        }
     }
 
     func showHover(_ app:NSRunningApplication,at anchor:Anchor) {
-        guard dockBusy, sessionOwner == app, !picker.shown else { return }
-        guard isRunning, !activation.busy, !app.isTerminated, let bundle = app.bundleIdentifier,
-              prefs.value.allows(.dock,bundle), Access.allowed(bundle), dockHasAccess,
-              self.anchor?.appDock == anchor.appDock
-        else { cancel(); return }
+        showHover(.app(app),at:anchor)
+    }
+
+    func showHover(_ target:DockHoverTarget,at anchor:Anchor) {
+        guard dockBusy,!picker.shown else { return }
+        switch target {
+        case .app(let app):
+            guard sessionOwner == app,anchor.group == nil else { return }
+            guard !app.isTerminated,let bundle = app.bundleIdentifier,
+                  prefs.value.allows(.dock,bundle),Access.allowed(bundle) else { cancel();return }
+        case .group(let key):
+            guard self.anchor?.group?.id == key,anchor.group?.id == key else { return }
+            guard groupAccess else { cancel();return }
+        }
+        guard isRunning,!activation.busy,dockHasAccess,self.anchor?.appDock == anchor.appDock else { cancel();return }
         self.anchor = anchor
         reveal = true
         showIfNeeded()
@@ -465,6 +625,16 @@ final class Switcher {
             }
         }
         if let snapshot { load(snapshot);return }
+        if anchor == nil,step != nil,prefs.appDock.keyboardGroupWindows,let bundle = app.bundleIdentifier,
+           let group = prefs.appDock.group(for:bundle) {
+            let apps = appDock.groupApps(group.id,for:.keyboard,startingWith:app)
+            if apps.count > 1,apps.first == app {
+                let name = appDock.groupIcons[group.id]?.name ?? group.title(names:[:])
+                windowGroup = (group.id,name,apps.compactMap(\.bundleIdentifier))
+                scanGroup(apps[...],rows:[])
+                return
+            }
+        }
         let style = prefs.value.profile(anchor == nil ? .keyboard:.dock,for:app.bundleIdentifier ?? "").style
         scan(app,style:style) { me,snapshot,_ in me.load(snapshot) }
     }
@@ -498,10 +668,12 @@ final class Switcher {
     }
 
     private func load(_ snapshot: Snapshot) {
-        guard isRunning, let owner = sessionOwner, !owner.isTerminated,
-              let bundle = owner.bundleIdentifier,Access.allowed(bundle),
-              (source != .keyboard || owner.isActive) else { cancel();return }
-        if usingAppDock() { appDock.confirmCount(snapshot.windows.count,for:owner) }
+        guard isRunning else { cancel();return }
+        if anchor?.group == nil {
+            guard let owner = sessionOwner,!owner.isTerminated,let bundle = owner.bundleIdentifier,
+                  Access.allowed(bundle),(source != .keyboard || owner.isActive) else { cancel();return }
+            if usingAppDock() { appDock.confirmCount(snapshot.windows.count,for:owner) }
+        }
         let available = snapshot.windows.filter(\.selectable)
         guard !available.isEmpty else {
             if dockBusy { Diagnostics.current?.record(.emptyWindows) }
@@ -509,9 +681,11 @@ final class Switcher {
             return
         }
         entries = ordered(snapshot.windows)
+        if windowGroup != nil && !groupAccess { cancel();return }
         origin = entries.first { $0.id == snapshot.current }
         if source == .keyboard && available.count == 1 && origin != nil { cancel();return }
-        var state = Selection(available.map(\.id),current:snapshot.current)
+        let choices = windowGroup != nil && source == .keyboard ? entries.filter(\.selectable):available
+        var state = Selection(choices.map(\.id),current:snapshot.current)
         for step in steps { state.step(step) }
         // The first keyboard step still means "previous actual window".
         // Only the visual order and subsequent steps follow the pins.
@@ -533,9 +707,14 @@ final class Switcher {
     }
 
     private func showIfNeeded() {
+        if reveal,!released,let pending = remainingGroup {
+            remainingGroup = nil
+            scanGroup(pending.apps,rows:pending.rows)
+            return
+        }
         guard session != nil, reveal, !released, !picker.shown else { return }
         session?.show()
-        picker.present(entries,selection:session?.chosen,options:prefs.value,anchor:anchor)
+        picker.present(entries,selection:session?.chosen,options:prefs.value,anchor:anchor,groupName:windowGroup?.name)
         guard picker.shown else { Diagnostics.current?.record(.previewFailed); cancel(); return }
         watchPanel()
         if !dockBusy { picker.peek.scheduleSelection(in:picker) }
@@ -552,18 +731,23 @@ final class Switcher {
     private func watchPanel() {
         permissionCheck?.invalidate()
         let timer = Timer(timeInterval:0.65,repeats:true) { [weak self] _ in
-            guard let self, self.picker.shown, let app = self.sessionOwner,
-                  let bundle = app.bundleIdentifier, !app.isTerminated else { self?.cancel(); return }
-            let lostAccess = self.applications.map { choice in
-                self.picker.model.applications?.status == .ready && !Access.allowed(choice.app)
-            } ?? !Access.allowed(bundle)
+            guard let self,self.picker.shown else { self?.cancel();return }
+            let lostAccess:Bool
+            if self.windowGroup != nil { lostAccess = !self.groupAccess }
+            else {
+                guard let app = self.sessionOwner,let bundle = app.bundleIdentifier,!app.isTerminated
+                else { self.cancel();return }
+                lostAccess = self.applications.map { choice in
+                    self.picker.model.applications?.status == .ready && !Access.allowed(choice.app)
+                } ?? !Access.allowed(bundle)
+            }
             if lostAccess || (self.dockBusy && !self.dockHasAccess) ||
                 (self.picker.model.style != .list && !CGPreflightScreenCaptureAccess()) {
                 self.configure()
                 return
             }
-            if !self.entries.isEmpty && (app.processIdentifier != self.observer.pid ||
-                self.entries.contains(where:{ $0.id.pid != app.processIdentifier })) {
+            if !self.entries.isEmpty && (self.windowGroup != nil || self.sessionOwner?.processIdentifier != self.observer.pid ||
+                self.entries.contains(where:{ $0.id.pid != self.sessionOwner?.processIdentifier })) {
                 self.checkOpenWindows()
             }
         }
@@ -625,7 +809,17 @@ final class Switcher {
         picker.model.pinned = Set(ids)
         if ids.isEmpty { return rows }
         let pinned = ids.compactMap { id in rows.first { $0.id == id } }
-        return pinned + rows.filter { !picker.model.pinned.contains($0.id) }
+        let ordered = pinned + rows.filter { !picker.model.pinned.contains($0.id) }
+        if let group = windowGroup {
+            let members = Dictionary(grouping:ordered) { $0.app.bundleIdentifier ?? "" }
+            let grouped = group.order.flatMap { members[$0] ?? [] }
+            guard source == .keyboard else { return grouped }
+            // Preserve the usual current / previous pair even with pins.
+            let head = rows.filter(\.selectable).prefix(rows.first?.selected == true ? 2:1)
+            let first = Set(head.map(\.id))
+            return Array(head) + grouped.filter { !first.contains($0.id) }
+        }
+        return ordered
     }
 
     private func stopActions() {
@@ -733,6 +927,7 @@ final class Switcher {
     }
 
     private func confirm() {
+        if windowGroup != nil && !groupAccess { cancel();return }
         let id = session?.finish()
         let target = entries.first { $0.id == id }
         let prior = origin

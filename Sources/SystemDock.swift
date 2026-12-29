@@ -1,24 +1,28 @@
 import AppKit
 import Darwin
 
-// Absence is significant. In particular a stock installation has neither key.
+// Absence is significant. Restore missing keys by removing our overrides.
 struct SystemDockSettings:Codable,Equatable {
     var autoHide:Bool?
     var delay:Double?
+    var noBouncing:Bool?
+    // Older backups omitted this setting even if the user had set it.
+    private(set) var capturedBouncing:Bool? = true
 
     // Keep an already longer delay. Merely switching on autohide would let
     // both Docks slide out when the pointer touches their shared edge.
     var hidden:SystemDockSettings {
-        Self(autoHide:true,delay:max(1000,delay ?? 0))
+        Self(autoHide:true,delay:max(1000,delay ?? 0),noBouncing:true)
     }
 
     // Undo only the changes that are still ours. A manual change to one
-    // preference must not prevent restoration of the other.
+    // preference must not prevent restoration of the others.
     func restoring(_ saved:Self) -> Self {
         let applied = saved.hidden
         var next = self
         if autoHide == applied.autoHide { next.autoHide = saved.autoHide }
         if delay == applied.delay { next.delay = saved.delay }
+        if saved.capturedBouncing == true,noBouncing == applied.noBouncing { next.noBouncing = saved.noBouncing }
         return next
     }
 }
@@ -105,7 +109,7 @@ private enum SystemDockPreferences {
     static let domain = "com.apple.dock" as CFString
     static let user = kCFPreferencesCurrentUser
     static let host = kCFPreferencesAnyHost
-    static let keys = ["autohide","autohide-delay"]
+    static let keys = ["autohide","autohide-delay","no-bouncing"]
 
     static func read() -> SystemDockSettings? {
         guard CFPreferencesSynchronize(domain,user,host),
@@ -113,13 +117,12 @@ private enum SystemDockPreferences {
         else { return nil }
         let delay = values["autohide-delay"]?.doubleValue
         guard delay?.isFinite != false else { return nil }
-        return SystemDockSettings(autoHide:values["autohide"]?.boolValue,delay:delay)
+        return SystemDockSettings(autoHide:values["autohide"]?.boolValue,delay:delay,
+                                  noBouncing:values["no-bouncing"]?.boolValue)
     }
 
     static func apply(_ old:SystemDockSettings,_ new:SystemDockSettings) -> Bool {
-        guard !keys.contains(where:{ CFPreferencesAppValueIsForced($0 as CFString,domain) }),
-              !CFPreferencesGetAppBooleanValue("autohide-immutable" as CFString,domain,nil),
-              read() == old else { return false }
+        guard read() == old else { return false }
         guard old != new else { return true }
         var updates = [String:Any]()
         var removals = [String]()
@@ -131,12 +134,18 @@ private enum SystemDockPreferences {
             if let value = new.delay { updates["autohide-delay"] = value }
             else { removals.append("autohide-delay") }
         }
+        if old.noBouncing != new.noBouncing {
+            if let value = new.noBouncing { updates["no-bouncing"] = value }
+            else { removals.append("no-bouncing") }
+        }
+        guard !(Array(updates.keys)+removals).contains(where:{ CFPreferencesAppValueIsForced($0 as CFString,domain) }),
+              !CFPreferencesGetAppBooleanValue("autohide-immutable" as CFString,domain,nil) else { return false }
         CFPreferencesSetMultiple(updates as CFDictionary,removals as CFArray,domain,user,host)
         guard read() == new else { return false }
 
         // Live autohide toggles leave the old reveal delay in effect. Let
         // macOS relaunch only the current session's system Dock, once after
-        // saving both keys. A Dock still launching will read the new values.
+        // saving all keys. A Dock still launching will read the new values.
         let bundle = "/System/Library/CoreServices/Dock.app"
         guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.dock")
             .first(where:{ !$0.isTerminated && $0.bundleURL?.path == bundle }) else { return true }

@@ -70,7 +70,50 @@ final class AppDockTile:NSControl {
     private var region:AppDockStrip? { superview as? AppDockStrip }
     var hot = false { didSet { if oldValue != hot { repaint() } } }
     var emphasis:CGFloat = 0 { didSet { if oldValue != emphasis { repaint() } } }
+    private(set) var attentionSince:TimeInterval?
+    private var pulse:Timer?
+    private var attentionLift:CGFloat = 0
     private func repaint() { region?.invalidate(frame) }
+
+    // Two short, diminishing hops towards the screen. Neither the hit area
+    // nor the location of a pending preview moves with the drawing.
+    static func lift(at age:TimeInterval) -> CGFloat {
+        guard age >= 0,age < 0.85 else { return 0 }
+        let t = age < 0.48 ? age/0.48:(age-0.48)/0.37
+        return (age < 0.48 ? 1:0.6)*CGFloat(4*t*(1-t))
+    }
+
+    func showAttention(since start:TimeInterval?) {
+        guard attentionSince != start else { return }
+        attentionSince = start
+        pulse?.invalidate()
+        pulse = nil
+        attentionLift = 0
+        refreshLabel()
+        repaint()
+        guard let start,region?.motion == true,window?.isVisible == true,
+              ProcessInfo.processInfo.systemUptime-start < 0.85 else { return }
+        let timer = Timer(timeInterval:1.0/60,repeats:true) { [weak self] timer in
+            guard let self else { timer.invalidate();return }
+            let age = ProcessInfo.processInfo.systemUptime-start
+            if age >= 0.85 || self.window?.isVisible != true || self.region?.motion != true {
+                self.attentionLift = 0
+                self.pulse = nil
+                timer.invalidate()
+            } else { self.attentionLift = Self.lift(at:age) }
+            self.repaint()
+        }
+        pulse = timer
+        RunLoop.main.add(timer,forMode:.common)
+    }
+
+    private func refreshLabel() {
+        let suffix = attentionSince == nil ? "":tr(", Требует внимания",", Needs attention")
+        setAccessibilityLabel(icon.description+suffix)
+    }
+
+    deinit { pulse?.invalidate() }
+
     func cancelPress() {
         guard start != nil || dragging || middleDown else { return }
         start = nil
@@ -107,7 +150,7 @@ final class AppDockTile:NSControl {
               icon.active != next.active || icon.hidden != next.hidden || icon.count != next.count ||
               icon.pinned != next.pinned || !next.members.isEmpty else { return }
         icon = next
-        setAccessibilityLabel(next.description)
+        refreshLabel()
         repaint()
     }
 
@@ -255,7 +298,8 @@ final class AppDockTile:NSControl {
         let utility = item.identifier == nil
         let push:CGFloat = start != nil && region.motion && !dragging ? 0.91:1
         let dimension = min(side+4,(side-8)*(dragging ? 1:scale))*push*(utility ? 0.70:1)
-        let lift:CGFloat = dragging ? 0:emphasis*3.5
+        let hop = over || region.pressed ? 0:attentionLift*min(6,side*0.11)
+        let lift:CGFloat = dragging ? 0:max(emphasis*3.5,hop)
         let direction:CGPoint
         switch region.layoutInfo.edge {
         case .bottom: direction = CGPoint(x:0,y:1)
@@ -334,9 +378,23 @@ final class AppDockTile:NSControl {
             icon.image.draw(in:CGRect(x:center.x-dimension/2,y:center.y-dimension/2,width:dimension,height:dimension),
                 from:.zero,operation:.sourceOver,fraction:fade,respectFlipped:true,hints:nil)
         }
-        guard icon.running,icon.count != 0 else { return }
         let indicator = region.layoutInfo.style.indicator
         let numeric = indicator == .number && (icon.count ?? 0) > 1
+        if attentionSince != nil {
+            let d = min(19,max(13,round(side*0.32)))
+            let left = (region.layoutInfo.edge == .right) != numeric
+            let box = CGRect(x:left ? 1:bounds.maxX-d-1,y:bounds.maxY-d-1,width:d,height:d)
+            let disk = NSBezierPath(ovalIn:box)
+            Brand.color(0xDA3D23).setFill()
+            disk.fill()
+            NSColor.white.setStroke()
+            disk.lineWidth = 1.25
+            disk.stroke()
+            let mark = NSAttributedString(string:"!",attributes:[
+                .font:NSFont.systemFont(ofSize:d*0.77,weight:.heavy),.foregroundColor:NSColor.white])
+            mark.draw(at:CGPoint(x:box.midX-mark.size().width/2,y:box.midY-mark.size().height/2))
+        }
+        guard icon.running,icon.count != 0 else { return }
         if numeric,let total = icon.count {
             let value = total > 99 ? "99+":String(total)
             let font = NSFont.monospacedDigitSystemFont(ofSize:side >= 50 ? 10:9,weight:.bold)
@@ -538,6 +596,23 @@ final class AppDockStrip:NSView {
     }
     func invalidate(_ rect:CGRect) {
         artwork.setNeedsDisplay(rect.insetBy(dx:-7,dy:-7))
+    }
+
+    func showAttention(_ since:[String:TimeInterval],launcher:String? = nil) {
+        // A running app can have both its own tile and a group shortcut.
+        // Indicate each request once, on its most direct visible target.
+        var marks = [AppDockItem:TimeInterval]()
+        for (id,start) in since {
+            let group = layoutInfo.style.groups.first { $0.apps.contains(id) }.map { AppDockItem.group($0.id) }
+            let target:AppDockItem
+            if tiles[.app(id)] != nil { target = .app(id) }
+            else if id == launcher { target = .launcher }
+            else if let group,tiles[group] != nil { target = group }
+            else if layoutInfo.overflow.contains(.app(id)) || group.map(layoutInfo.overflow.contains) == true { target = .more }
+            else { continue }
+            marks[target] = max(start,marks[target] ?? start)
+        }
+        for (item,tile) in tiles { tile.showAttention(since:marks[item]) }
     }
 
     // Interpolate the artwork, never the buttons or the preview anchors.

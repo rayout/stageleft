@@ -98,8 +98,8 @@ extension SettingsView {
     @ViewBuilder private var dockPlacement:some View {
         block {
             let system = tr("Скрывать Dock macOS","Hide the macOS Dock")
-            row(system,tr("Dock перезапустится. При отключении панели, паузе или выходе вернутся прежние настройки.",
-                          "The Dock restarts when this changes. Turn off the panel, pause or quit StageLeft to restore your Dock settings."),symbol:"dock.arrow.down.rectangle") {
+            row(system,tr("Dock перезапустится без прыжков значков. Запрос внимания отмечается на панели знаком «!». При паузе, отключении панели или выходе настройки вернутся.",
+                          "The Dock restarts with bouncing off. A “!” marks apps that need attention. Pause, turn off the panel or quit to restore your Dock settings."),symbol:"dock.arrow.down.rectangle") {
                 toggle($prefs.appDock.hideSystemDock,name:system)
             }
             rule()
@@ -265,6 +265,27 @@ extension SettingsView {
                 }.labelsHidden().frame(width:203)
             }
             rule()
+            let previews = tr("Превью окон группы","Group window previews")
+            row(previews,prefs.value.dock.enabled ?
+                tr("Наведите указатель на группу, чтобы увидеть все её окна. Щелчок откроет список приложений.",
+                   "Hover over a group to see all its windows. Click the group to see its apps.") :
+                tr("Включите наведение в разделе «Превью Dock», чтобы увидеть окна группы.",
+                   "Turn on hover in Dock Previews to see group windows."),symbol:"rectangle.stack") {
+                toggle($prefs.appDock.groupPreviews,name:previews)
+            }
+            rule()
+            let recent = tr("Недавние приложения слева","Recent apps first")
+            row(recent,tr("В группах и их превью первыми идут приложения, которыми вы недавно пользовались. Отключите для ручного порядка.",
+                          "Show recently used apps first in groups and their previews. Turn off to restore manual order."),symbol:"clock") {
+                toggle($prefs.appDock.recentGroupsFirst,name:recent)
+            }
+            rule()
+            let separate = tr("Показывать приложения из групп отдельно","Show grouped apps separately")
+            row(separate,tr("Выключите, чтобы запущенные приложения оставались только в группе.",
+                            "Turn off to keep running apps inside their group only."),symbol:"square.grid.2x2") {
+                toggle($prefs.appDock.showGroupedAppsSeparately,name:separate)
+            }
+            rule()
             let click = tr("Щелчок по значку","Icon click")
             row(click,prefs.appDock.click.explanation) {
                 Picker(click,selection:$prefs.appDock.click) {
@@ -291,14 +312,21 @@ extension SettingsView {
             }
             rule()
             let numbers = tr("Быстрый запуск","Quick launch")
-            row(numbers,tr("Цифры 1–9 открывают приложения по порядку на основной панели. Повторное нажатие листает окна. Группы и папки пропускаются.",
-                           "Use 1–9 for apps in primary Dock order. Press again to cycle windows. Groups and folders are skipped."),
+            row(numbers,tr("Цифры 1–9 идут по порядку приложений и групп на основной панели. Повторное нажатие листает окна. Папки Finder пропускаются.",
+                           "Use 1–9 for apps and groups in primary Dock order. Press again to cycle windows. Finder folders are skipped."),
                 symbol:"keyboard") {
                 Picker(numbers,selection:$prefs.appDock.numberKeys) {
                     ForEach(DockNumberKeys.allCases,id:\.self) { mode in
                         Text(mode == .off ? mode.label:mode.label+" 1–9").tag(mode)
                     }
                 }.labelsHidden().frame(width:145)
+            }
+            if prefs.appDock.numberKeys == .command {
+                Label(tr("В браузере занятые сочетания ⌘1–9 открывают приложения вместо вкладок.",
+                         "In browsers, assigned ⌘1–9 shortcuts open apps instead of selecting tabs."),
+                      systemImage:"info.circle")
+                    .font(.system(size:12)).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    .padding(.bottom,10)
             }
             if !model.unavailableNumbers.isEmpty {
                 let keys = model.unavailableNumbers.map { prefs.appDock.numberKeys.label+String($0) }.joined(separator:", ")

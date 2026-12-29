@@ -13,6 +13,7 @@ struct AppDockMember:Identifiable {
 struct AppDockGroupGrid:View {
     let icon:AppDockIcon
     let palette:Palette
+    @ObservedObject var attention = AppDockAttention()
     let choose:(String)->Void
     let manage:()->Void
     var move:((AppDockMember,Int?,Bool)->Bool)?
@@ -74,6 +75,14 @@ struct AppDockGroupGrid:View {
                         Group {
                             VStack(spacing:3) {
                                 Image(nsImage:member.image).resizable().interpolation(.high).frame(width:52,height:52)
+                                    .overlay(alignment:.topTrailing) {
+                                        if attention.since[member.id] != nil {
+                                            Image(systemName:"exclamationmark.circle.fill")
+                                                .font(.system(size:17,weight:.bold))
+                                                .symbolRenderingMode(.palette).foregroundStyle(.white,Color(nsColor:Brand.color(0xDA3D23)))
+                                                .background(.white,in:Circle())
+                                        }
+                                    }
                                 Text(member.name).font(.system(size:11,weight:.medium))
                                     .lineLimit(1).truncationMode(.middle)
                                 Capsule().fill(member.active ? palette.tint:palette.muted)
@@ -99,7 +108,8 @@ struct AppDockGroupGrid:View {
                         .accessibilityElement(children:.ignore).accessibilityAddTraits(.isButton)
                         .accessibilityAction { if member.available { choose(member.id) } }
                         .accessibilityLabel(member.name)
-                        .accessibilityValue(!member.available ? tr("Недоступно","Unavailable"):
+                        .accessibilityValue(attention.since[member.id] != nil ? tr("Требует внимания","Needs attention"):
+                            !member.available ? tr("Недоступно","Unavailable"):
                             (member.running ? tr("Запущено","Running"):""))
                         .help(member.available ? member.name:tr("Приложение недоступно","App unavailable"))
                     }
@@ -147,7 +157,7 @@ final class AppDockGroupPanel:NSObject,NSPopoverDelegate {
               let tile = host.strip.tiles[.group(key)],host.window.isVisible else { return }
         current = key
         let palette = Palette(dark:host.strip.dark,accent:host.strip.style.accent)
-        let content = AppDockGroupGrid(icon:icon,palette:palette,choose:{ [weak self,weak dock] id in
+        let content = AppDockGroupGrid(icon:icon,palette:palette,attention:dock.attention,choose:{ [weak self,weak dock] id in
             guard let self,self.current == key,let dock,dock.enabled,
                   dock.groupIcons[key]?.members.contains(where:{ $0.id == id && $0.available }) == true else { return }
             self.close()
@@ -193,7 +203,7 @@ final class AppDockGroupPanel:NSObject,NSPopoverDelegate {
         guard let index,group.apps.indices.contains(index),
               popover.contentViewController?.view.window?.frame.contains(point) == true else { return false }
         reordering = true
-        prefs.appDock.moveMember(member.id,of:key,to:index)
+        dock.moveMember(member.id,in:group,to:index)
         reordering = false
         return true
     }

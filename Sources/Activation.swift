@@ -67,6 +67,7 @@ final class Activation {
         appAtStart = nil
     }
     var busy: Bool { active != nil }
+    var targetID:WindowID? { active?.id }
     func canReturn(to bundle:String) -> Bool {
         active?.app.bundleIdentifier == bundle && previous?.app.bundleIdentifier == bundle
     }

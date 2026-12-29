@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 // Two-process integration test: the child owns only disposable sample documents.
 // The parent uses the same catalog, selection, restoration and focus code as the app.
@@ -6,6 +7,11 @@ import AppKit
 @main
 struct NativeTest {
     static let identifier = "local.stageleft.fixture"
+    static let otherIdentifier = "local.stageleft.groupfixture"
+    static let groupTest = CommandLine.arguments.contains("--dock-groups")
+    static let otherChild = Process()
+    static let otherCommands = Pipe()
+    static var groupPointer:CGPoint?
     static let letters = ["Amber","Birch","Cedar","Dune"]
     static let closeTest = CommandLine.arguments.contains("--close")
     static let keyboardClose = closeTest && CommandLine.arguments.contains("--keyboard")
@@ -27,7 +33,7 @@ struct NativeTest {
 
     @MainActor static func main() throws {
         let app = NSApplication.shared
-        if Bundle.main.bundleIdentifier == identifier {
+        if Bundle.main.bundleIdentifier == identifier || Bundle.main.bundleIdentifier == otherIdentifier {
             runFixture()
             return
         }
@@ -39,20 +45,33 @@ struct NativeTest {
         }
         app.setActivationPolicy(.accessory)
         let executable = Bundle.main.executableURL!.resolvingSymlinksInPath()
-        let contents = executable.deletingLastPathComponent().appendingPathComponent("StageLeftFixture.app/Contents")
-        let path = contents.appendingPathComponent("MacOS/StageLeftFixture")
-        try FileManager.default.createDirectory(at:path.deletingLastPathComponent(),withIntermediateDirectories:true)
-        let plist:[String:Any] = ["CFBundleIdentifier":identifier,"CFBundleName":"StageLeftFixture",
-            "CFBundleExecutable":"StageLeftFixture","CFBundlePackageType":"APPL","CFBundleVersion":"1",
-            "LSUIElement":backgroundFixture]
-        try PropertyListSerialization.data(fromPropertyList:plist,format:.xml,options:0)
-            .write(to:contents.appendingPathComponent("Info.plist"),options:.atomic)
-        try Data(contentsOf:executable).write(to:path,options:.atomic)
-        try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:path.path)
-        child.executableURL = path
+        func fixture(_ name:String,_ bundle:String) throws -> URL {
+            let contents = executable.deletingLastPathComponent().appendingPathComponent(name+".app/Contents")
+            let path = contents.appendingPathComponent("MacOS/"+name)
+            try FileManager.default.createDirectory(at:path.deletingLastPathComponent(),withIntermediateDirectories:true)
+            let plist:[String:Any] = ["CFBundleIdentifier":bundle,"CFBundleName":name,
+                "CFBundleExecutable":name,"CFBundlePackageType":"APPL","CFBundleVersion":"1",
+                "LSUIElement":backgroundFixture]
+            try PropertyListSerialization.data(fromPropertyList:plist,format:.xml,options:0)
+                .write(to:contents.appendingPathComponent("Info.plist"),options:.atomic)
+            try Data(contentsOf:executable).write(to:path,options:.atomic)
+            try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:path.path)
+            return path
+        }
+        child.executableURL = try fixture("StageLeftFixture",identifier)
         child.arguments = keyboardClose ? ["--close","--keyboard"] : closeTest ? ["--close"] : []
+        if CommandLine.arguments.contains("--peek") { child.arguments?.append("--peek") }
         child.standardInput = commands
         child.standardOutput = events
+        if groupTest {
+            groupPointer = NSEvent.mouseLocation
+            child.arguments = ["--dock-groups"]
+            otherChild.executableURL = try fixture("StageLeftPeer",otherIdentifier)
+            otherChild.arguments = ["--dock-groups"]
+            otherChild.standardInput = otherCommands
+            otherChild.standardOutput = FileHandle.nullDevice
+            try otherChild.run()
+        }
         try child.run()
         let started = Date()
         events.fileHandleForReading.readabilityHandler = { handle in
@@ -63,12 +82,15 @@ struct NativeTest {
         Task { @MainActor in
             await test(original:original)
             if let front = NSWorkspace.shared.frontmostApplication,
-               front.processIdentifier == child.processIdentifier || front == NSRunningApplication.current {
+               front.processIdentifier == child.processIdentifier || front == NSRunningApplication.current ||
+                (otherChild.isRunning && front.processIdentifier == otherChild.processIdentifier) {
                 original.activate(options:[])
             }
             if child.isRunning { send("quit") }
+            if otherChild.isRunning { otherCommands.fileHandleForWriting.write(Data("quit\n".utf8)) }
             await wait(0.5)
             if child.isRunning { child.terminate() }
+            if otherChild.isRunning { otherChild.terminate() }
             print("Fixture complete",String(format:"%.2fs",Date().timeIntervalSince(started)),failed ? "FAIL":"PASS")
             exit(failed ? 1:0)
         }
@@ -94,9 +116,11 @@ struct NativeTest {
         let other = NSScreen.screens.last!.visibleFrame
         for (index,title) in letters.enumerated().reversed() {
             let frame = index == 3 ? other:first
-            let x = index == 1 ? frame.midX+12 : frame.midX-674
+            let wide = CommandLine.arguments.contains("--peek") && index < 2 && frame.width > 1980
+            let width:CGFloat = wide ? 940:628
+            let x = index == 1 ? frame.midX+12 : frame.midX-width-46
             let y = index == 2 ? frame.midY-336 : frame.midY+18
-            let rect = NSRect(x:max(frame.minX+14,x),y:y,width:628,height:285)
+            let rect = NSRect(x:max(frame.minX+14,x),y:y,width:width,height:285)
             let window = NSWindow(contentRect:rect,styleMask:[.closable,.miniaturizable,.resizable,.titled],
                 backing:.buffered,defer:false)
             window.isReleasedWhenClosed = false
@@ -121,7 +145,7 @@ struct NativeTest {
             app.addWindowsItem(window,title:title,filename:false)
         }
         DispatchQueue.main.asyncAfter(deadline:.now()+0.18) {
-            if !backgroundFixture {
+            if !backgroundFixture && !groupTest {
                 app.activate()
                 sample[letters[0]]?.makeKeyAndOrderFront(nil)
             }
@@ -143,6 +167,10 @@ struct NativeTest {
                     case "restore": target?.deminiaturize(nil)
                     case "hide": NSApp.hide(nil)
                     case "front": target?.makeKeyAndOrderFront(nil)
+                    case "primary","secondary":
+                        let screen = words.first == "secondary" ? other:first
+                        let x = words.last == "Birch" ? screen.midX+12:screen.midX-300
+                        target?.setFrameOrigin(CGPoint(x:x,y:screen.midY-140))
                     case "cover":
                         if let frame = sample["Birch"]?.frame { target?.setFrame(frame,display:true) }
                         target?.makeKeyAndOrderFront(nil)
@@ -531,13 +559,21 @@ struct NativeTest {
                   "first ms",Int(first*1000))
             check(picker.peek.shown && picker.peek.target == b.id && picker.model.selected == selected &&
                   c.window?.minimized == minimized?.minimized && a.focused,"Dock peek respects minimized and active windows")
-            check((picker.peek.imageSize?.width ?? 0) > 550 && picker.thumbnails.captureCount-calls == 1,"one sharper still")
+            check((picker.peek.imageSize?.width ?? 0) > 550 && picker.thumbnails.captureCount-calls <= 1,"at most one sharper still")
+            if let view = picker.peek.overlay?.contentView as? NSHostingView<PeekView> {
+                let area = view.rootView.frame
+                print("Dock detail points",area.size)
+                check(area.width <= 900 && !area.intersects(picker.panel.frame),"detail avoids picker")
+                if screen.visibleFrame.width > 1980,screen.backingScaleFactor == 2 {
+                    check(area.width == 900 && picker.thumbnails.captureCount-calls == 1,"full Retina detail")
+                }
+            } else { check(false,"missing detail view") }
             picker.model.point(at:b.id,inside:true,close:true)
             await wait(0.5)
             check(!picker.peek.shown && picker.peek.imageSize == nil && a.focused,"no peek over close")
             picker.model.point(at:b.id,inside:false,close:true)
             for _ in 0..<115 where !picker.peek.shown { await wait(0.01) }
-            check(picker.peek.shown,"return to tile")
+            check(picker.peek.shown && picker.model.thumbnailOnly == nil,"return to tile")
             if let i = picker.model.cards.firstIndex(where:{ $0.id == a.id }) {
                 let old = picker.model.cards[i]
                 picker.model.clearPointer()
@@ -558,9 +594,13 @@ struct NativeTest {
                 let before = picker.thumbnails.captureCount
                 picker.model.point(at:a.id,inside:true)
                 await wait(0.52)
-                check(!picker.peek.shown && picker.peek.imageSize == nil &&
+                check(!picker.peek.shown && picker.peek.imageSize == nil && picker.model.peekHint(picker.model.cards[i]) != nil &&
                       before == picker.thumbnails.captureCount && a.focused,"no enlargement for a cached tile")
                 picker.model.cards[i] = old
+                picker.thumbnails.onReady(a.id)
+                for _ in 0..<90 where !picker.peek.shown { await wait(0.01) }
+                check(picker.peek.target == a.id && picker.model.thumbnailOnly == nil && a.focused,
+                      "a sharp frame replaces the hint without pointer movement")
                 picker.model.point(at:a.id,inside:false)
             }
         }
@@ -839,6 +879,16 @@ struct NativeTest {
         check(picker.peek.shown && picker.peek.target == minimized.id && b.focused &&
               picker.peek.imageSize == model.cards[0].image?.size && thumbnails.captureCount == 0,
               "sharp cached peek preserves focus and uses no extra reads")
+        if let view = picker.peek.overlay?.contentView as? NSHostingView<PeekView> {
+            let area = view.rootView.frame
+            print("Hidden detail points",area.size)
+            check(area.width <= 900 && !area.intersects(picker.panel.frame) && !view.rootView.note.isEmpty,
+                  "hidden detail fits and shows capture time")
+            if let screen = picker.panel.screen,screen.visibleFrame.width > 1980,screen.backingScaleFactor == 2,
+               CommandLine.arguments.contains("--peek") {
+                check(area.width == 900,"full hidden Retina detail")
+            }
+        } else { check(false,"missing hidden detail view") }
         send("close Amber")
         await wait(1.25)
         check(memory.count == 1 && model.cards[0].image == nil && !picker.peek.shown,
@@ -969,6 +1019,10 @@ struct NativeTest {
     // Measure from macOS announcing the destination Space. The system slide
     // animation is outside the Dock's control. Use only our fixture's windows.
     @MainActor static func testDockSpaces(_ owner:NSRunningApplication) async {
+        let displays = CommandLine.arguments.contains("--dock-displays")
+        guard !displays || (NSScreen.screens.count >= 2 && NSScreen.screensHaveSeparateSpaces) else {
+            print("Two displays with separate Spaces required");failed = true;return
+        }
         let suite = "local.stageleft.dockspaces.\(getpid())"
         let defaults = UserDefaults(suiteName:suite)!
         defer { defaults.removePersistentDomain(forName:suite) }
@@ -981,6 +1035,7 @@ struct NativeTest {
         prefs.appDock.hideSystemDock = false
         prefs.appDock.visibility = .always
         prefs.appDock.edge = .right
+        prefs.appDock.allDisplays = displays
         prefs.appDock.showFolders = false
         let engine = Switcher(prefs)
         engine.appDock.applications = { [owner] }
@@ -999,13 +1054,31 @@ struct NativeTest {
         defer { center.removeObserver(token);engine.stop() }
         engine.start()
         await wait(0.35)
-        guard let host = engine.appDock.hosts.first,host.window.isVisible,owner.isActive,
-              !host.layout.keepsOpen(NSEvent.mouseLocation) else {
+        guard !engine.appDock.hosts.isEmpty,owner.isActive,
+              engine.appDock.hosts.allSatisfy({ $0.window.isVisible && !$0.layout.keepsOpen(NSEvent.mouseLocation) }) else {
             print("Fixture inactive or pointer is on the test panel");failed = true;return
         }
-        host.window.ignoresMouseEvents = true
+        for host in engine.appDock.hosts { host.window.ignoresMouseEvents = true }
+        // Stage Manager may initially place all documents on the last used
+        // display, regardless of the initial NSWindow content rect.
+        send("primary Amber")
+        send(displays ? "secondary Dune":"primary Birch")
+        send("front Amber")
+        await wait(0.4)
+        let ax = Access.element(owner.processIdentifier)
+        let first = NSScreen.screens[0].frame
+        let target = displays ? NSScreen.screens.last!.frame:first
+        guard owner.isActive,let frame = ax.focused?.rect,first.contains(Displays.flip(frame)),
+              let other = ax.windows.first(where:{ $0.name == (displays ? "Dune":"Birch") })?.rect,
+              target.contains(Displays.flip(other)) else {
+            print("Fixture not on expected displays");failed = true;return
+        }
         send("full Amber")
         await wait(1.75)
+        if displays {
+            await testDockDisplays(owner,engine:engine)
+            return
+        }
         for i in 0..<6 {
             let desktop = i.isMultiple(of:2)
             let target = desktop ? "Birch":"Amber"
@@ -1017,7 +1090,9 @@ struct NativeTest {
             guard owner.isActive,!engine.activation.busy,!failed,
                   let row = rows.first(where:{ $0.title == target }),row.isOtherSpace,
                   let previous = engine.appDock.hosts.first,previous.window.isVisible != desktop else {
-                print("Unexpected starting Space",i,engine.appDock.hosts.first?.window.isVisible as Any)
+                print("Unexpected starting Space",i,"active",owner.isActive,"focus",AppDockActivity.focus(of:owner) as Any,
+                      "other",rows.first(where:{ $0.title == target })?.isOtherSpace as Any,
+                      "panel",engine.appDock.hosts.first?.window.isVisible as Any)
                 failed = true;return
             }
             time.space = nil
@@ -1048,6 +1123,412 @@ struct NativeTest {
                   "system full",time.full,"same window",latest === previous)
             await wait(0.15)
         }
+    }
+
+    // Both documents are on active Spaces. Switching focus to Dune must
+    // never bring the primary panel back, even for one layout pass.
+    @MainActor static func testDockDisplays(_ owner:NSRunningApplication,engine:Switcher) async {
+        func check(_ step:String,primary:Bool = false) -> Bool {
+            let panels = engine.appDock.hosts.map(\.window.isVisible)
+            guard owner.isActive,panels.count >= 2,panels.first == primary,panels.last == true else {
+                print("Unexpected Dock visibility",step,panels);failed = true;return false
+            }
+            return true
+        }
+        guard check("full screen") else { return }
+        send("front Dune")
+        for _ in 0..<90 {
+            await wait(0.01)
+            guard check("focus on secondary") else { return }
+        }
+        let ax = Access.element(owner.processIdentifier)
+        guard ax.focused?.name == "Dune",
+              ax.windows.contains(where:{ $0.name == "Amber" && $0.read("AXFullScreen",as:Bool.self) == true }) else {
+            print("Expected Dune in front and Amber still full screen");failed = true;return
+        }
+        // Starting without a focus history must also find Amber. No real
+        // system Dock writer or user defaults are attached to this switcher.
+        engine.appDock.stop()
+        engine.appDock.configure(engine)
+        for host in engine.appDock.hosts { host.window.ignoresMouseEvents = true }
+        await wait(0.35)
+        guard check("cold start with focus on secondary") else { return }
+        for mode in [AppDockOptions.Visibility.smart,.always] {
+            engine.prefs.appDock.visibility = mode
+            await wait(0.45)
+            guard check("change visibility with focus on secondary") else { return }
+        }
+        send("front Amber")
+        await wait(0.45)
+        guard check("focus on primary") else { return }
+        send("full Amber")
+        await wait(1.65)
+        guard check("back on desktop",primary:true) else { return }
+        print("Independent Dock visibility on both displays passed")
+    }
+
+    // Both apps own windows with the exact same four titles. No system
+    // settings writer, real pins, mouse monitor or keyboard shortcut.
+    @MainActor static func testDockGroups(_ owner:NSRunningApplication,_ peer:NSRunningApplication) async {
+        let suite = "local.stageleft.groups.\(getpid())"
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let prefs = Preferences(defaults:defaults)
+        prefs.value.onboarded = true
+        prefs.value.motion = false
+        prefs.value.dock.style = .auto
+        prefs.appDock.enabled = true
+        prefs.appDock.hideSystemDock = false
+        prefs.appDock.visibility = .always
+        prefs.appDock.showFolders = false
+        prefs.appDock.pinned = [identifier,otherIdentifier,"test.notrunning"]
+        prefs.appDock.makeGroup(prefs.appDock.pinned,name:"Studio")
+        let engine = Switcher(prefs),key = prefs.appDock.groups[0].id
+        let bar = engine.appDock,picker = engine.picker
+        bar.applications = { [peer,owner] }
+        picker.panel.ignoresMouseEvents = true
+        picker.panel.alphaValue = 0
+        bar.configure(engine)
+        defer { engine.cancel();engine.activation.cancel();bar.stop() }
+        guard let host = bar.hosts.first else { failed = true;return }
+        host.window.ignoresMouseEvents = true
+        host.window.alphaValue = 0
+        func check(_ label:String,_ ready:()->Bool) async -> Bool {
+            for _ in 0..<90 {
+                if ready() { print("Group",label,"PASS");return true }
+                await wait(0.025)
+            }
+            print("Group",label,"FAIL",picker.model.cards.count,picker.model.style)
+            failed = true
+            return false
+        }
+        func separateIcons(_ enabled:Bool) {
+            let before = prefs.appDock
+            prefs.appDock.showGroupedAppsSeparately = enabled
+            bar.settingsChanged(from:before)
+        }
+        guard await check("separate icons by default",{
+            host.window.isVisible && host.layout.numberedItems == [.group(key),.app(otherIdentifier),.app(identifier)]
+        }) else { return }
+        separateIcons(false)
+        guard await check("group only",{
+            host.anchor(.group(key)) != nil && host.layout.numberedItems == [.group(key)] &&
+                host.anchor(.app(identifier)) == nil && host.anchor(.app(otherIdentifier)) == nil &&
+                bar.groupIcons[key]?.members.filter(\.running).count == 2
+        }),
+              let box = host.layout.rect(for:.group(key)) else { failed = true;return }
+        let point = CGPoint(x:box.midX,y:box.midY)
+        guard bar.hit(point) == nil else { print("Unexpected group hover by default");failed = true;return }
+        prefs.appDock.groupPreviews = true
+        guard let (target,anchor) = bar.hit(point),target == .group(key),anchor.group?.name == "Studio",
+              bar.groupApps(key) == [owner,peer] else {
+            print("No group target",host.engaged,bar.hit(point) != nil,bar.groupApps(key).count)
+            failed = true;return
+        }
+        let first = owner.processIdentifier,second = peer.processIdentifier
+        func idle() -> Bool {
+            let events:[CGEventType] = [.keyDown,.leftMouseDown,.rightMouseDown,.otherMouseDown,.scrollWheel]
+            return NSEvent.pressedMouseButtons == 0 && NSEvent.mouseLocation == groupPointer &&
+                events.allSatisfy { CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:$0) > 3 }
+        }
+        if CommandLine.arguments.contains("--group-numbers") {
+            // Four real app shortcuts ahead of the test group. Feed only the
+            // fifth slot to the callback, never send a key to another app.
+            let before = prefs.appDock
+            let ids = ["com.apple.finder","com.apple.TextEdit","com.apple.Preview","com.apple.calculator"]
+            for id in ids { prefs.appDock.pin(id) }
+            prefs.appDock.place(ids.map(AppDockItem.app),before:.group(key))
+            prefs.appDock.numberKeys = .command
+            prefs.appDock.groupPreviews = false
+            prefs.appDock.recentGroupsFirst = true
+            prefs.value.dock.enabled = false
+            bar.settingsChanged(from:before)
+            guard await check("slot 5 after four apps",{
+                host.layout.numberedItems == ids.map(AppDockItem.app)+[.group(key)]
+            }) else { return }
+            func selected() -> String? {
+                guard !engine.activation.busy,!picker.shown else { return nil }
+                for app in [owner,peer] where app.isActive {
+                    if let title = Access.element(app.processIdentifier).focused?.name,letters.contains(title) {
+                        return (app == owner ? "A":"B")+title
+                    }
+                }
+                return nil
+            }
+            func press(_ count:Int = 1) -> Bool {
+                guard idle(),host.layout.numberedItems.last == .group(key),host.layout.numberedItems.count == 5 else {
+                    print("Stop group shortcut test");failed = true;return false
+                }
+                for _ in 0..<count { bar.numberKeys.invoke(4) }
+                return true
+            }
+            let prior = selected()
+            var order = [String]()
+            for index in 1...8 {
+                let old = selected()
+                guard press(),await check("number window \(index)",{
+                    if let item = selected() { return item != old }
+                    return false
+                }),let item = selected(),!order.contains(item) else { failed = true;return }
+                order.append(item)
+            }
+            guard Set(order).count == 8,prior != nil || order.first?.first == "A",
+                  press(3),await check("three presses before first scan completes",{ selected() == order[2] }) else {
+                failed = true;return
+            }
+            guard press(),await check("first request in flight",{ engine.activation.busy }),
+                  press(),await check("repeat during activation",{ selected() == order[4] }) else { return }
+            let active = owner.isActive ? identifier:otherIdentifier
+            prefs.value.excluded[active] = [.dock]
+            guard press(),await check("number skips excluded member",{
+                selected() != nil && (active == identifier ? peer:owner).isActive
+            }),idle() else { failed = true;return }
+            prefs.value.excluded = [:]
+            let close = letters.map { "close "+$0+"\n" }.joined()
+            commands.fileHandleForWriting.write(Data(close.utf8))
+            otherCommands.fileHandleForWriting.write(Data(close.utf8))
+            guard await check("no open group windows",{
+                Access.element(first).windows.isEmpty && Access.element(second).windows.isEmpty
+            }),press(),await check("number opens empty group grid",{ host.groupPanel.current == key }) else { return }
+            host.groupPanel.close()
+            print("Group number full round PASS")
+            return
+        }
+        let memory = picker.thumbnails.memory
+        let capture = CGPreflightScreenCaptureAccess() && PreviewCapture.supported
+        prefs.value.rememberPreviews = capture
+        func configure() { memory.configure(settings:prefs.value,running:true,apps:[]) }
+        configure()
+        defer { memory.configure(settings:prefs.value,running:false) }
+        // Stage Manager may never render the background fixture. Visit one
+        // window in each app as a user would, without preloading other apps.
+        if capture {
+            for (index,app) in [peer,owner].enumerated() {
+                guard idle() else { print("No focus change");failed = true;return }
+                app.activate(options:[])
+                let pipe = app == owner ? commands : otherCommands
+                pipe.fileHandleForWriting.write(Data("front Amber\n".utf8))
+                guard await check("focus fixture \(index+1)",{
+                    app.isActive && Access.element(app.processIdentifier).focused?.name == "Amber"
+                }) else { return }
+                // Let the stage finish moving to its final size.
+                await wait(0.55)
+                guard idle(),app.isActive else { print("Desktop in use");failed = true;return }
+                memory.focus(app)
+                guard await check("remember fixture \(index+1)",{ memory.count >= index+1 }) else {
+                    let source = PreviewCapture()
+                    let focus = await source.focusedWindow(app)
+                    print("Fixture active",app.isActive,"permitted",prefs.value.rememberAllowed(app.bundleIdentifier ?? ""),"focus",focus != nil)
+                    if let focus { print("Ready",await source.readyForFocus(focus)) }
+                    return
+                }
+                memory.leave()
+            }
+        }
+        send("min Cedar")
+        await wait(0.6)
+        send("report")
+        // Stage Manager can put Cedar on the strip without setting AXMinimized.
+        // Its card must remain selectable and reflect the flag macOS reports.
+        let minimized = Access.element(first).windows.first { $0.name == "Cedar" }?.minimized == true
+        print("Group Cedar AXMinimized",minimized)
+        let start = ProcessInfo.processInfo.systemUptime
+        engine.hover(target,at:anchor,preparing:true)
+        guard await check("prepared in group order",{
+            !picker.shown && picker.model.name == "Studio" &&
+            picker.model.cards.map(\.id.pid) == Array(repeating:first,count:4)+Array(repeating:second,count:4)
+        }) else { return }
+        print("Group preparation ms",Int((ProcessInfo.processInfo.systemUptime-start)*1000))
+        engine.showHover(target,at:anchor)
+        guard await check("eight distinct cards",{
+            let cards = picker.model.cards
+            return picker.shown && Set(cards.map(\.id)).count == 8 && cards.allSatisfy { $0.appIcon != nil }
+        }),await check("same titles from different apps",{
+            picker.model.cards.filter { $0.title == "Amber" }.count == 2
+        }),await check("minimize preserves Cedar",{
+            picker.model.cards.contains {
+                $0.id.pid == first && $0.enabled && $0.title == "Cedar" && $0.status.contains(tr("Свёрнуто","Minimized")) == minimized
+            }
+        }) else { return }
+        if capture {
+            guard await check("images from both apps",{
+                Set(picker.model.cards.filter { $0.image != nil }.map(\.id.pid)) == [first,second]
+            }) else {
+                print("Group frames",picker.model.cards.map { ($0.id.pid == first,$0.title,$0.image != nil,$0.loading) })
+                return
+            }
+        }
+        bar.activate(.group(key),on:host)
+        guard await check("click opens shortcuts",{ host.groupPanel.isShown && !picker.shown }) else { return }
+        host.groupPanel.close()
+        prefs.value.setPrivacy(.private,for:identifier)
+        configure()
+        engine.hover(target,at:anchor)
+        guard await check("per-app privacy",{
+            let cards = picker.model.cards
+            return picker.shown && cards.count == 8 && cards.prefix(4).allSatisfy {
+                $0.previewHidden && !$0.loading && $0.image == nil && $0.status.isEmpty && !letters.contains($0.title)
+            } && (!capture || cards.suffix(4).contains { $0.image != nil })
+        }) else { return }
+        engine.cancel()
+        prefs.value.excluded[identifier] = [.dock]
+        prefs.value.setPrivacy(.titlesOnly,for:otherIdentifier)
+        engine.hover(target,at:anchor,fileDrag:true)
+        guard await check("exclusion, titles only and drag",{
+            picker.shown && picker.model.fileDrag && picker.model.style == .list && picker.model.cards.count == 4 &&
+            picker.model.cards.allSatisfy { $0.id.pid == second && $0.image == nil && letters.contains($0.title) }
+        }) else { return }
+        engine.cancel()
+        prefs.value.excluded[otherIdentifier] = [.dock]
+        engine.hover(target,at:anchor)
+        guard !engine.dockBusy && !picker.shown else { failed = true;return }
+        prefs.value.excluded = [:]
+        prefs.value.setPrivacy(.normal,for:identifier)
+        prefs.value.setPrivacy(.normal,for:otherIdentifier)
+        separateIcons(true)
+        guard await check("restore separate icons",{
+            host.layout.numberedItems == [.group(key),.app(otherIdentifier),.app(identifier)] && bar.groupApps(key) == [owner,peer]
+        }),let expanded = host.anchor(.group(key)) else { failed = true;return }
+        engine.hover(target,at:expanded,preparing:true)
+        engine.cancel()
+        guard let single = host.anchor(.app(identifier)) else { failed = true;return }
+        engine.hover(owner,at:single)
+        guard await check("switch to single app cancels group",{
+            picker.shown && picker.model.cards.count == 4 &&
+                picker.model.cards.allSatisfy { $0.id.pid == first && $0.appIcon == nil }
+        }) else { return }
+        engine.cancel()
+        separateIcons(false)
+        engine.hover(target,at:anchor)
+        guard await check("reopen",{ picker.shown && picker.model.cards.count == 8 }),
+              let id = picker.model.cards.first(where:{ $0.id.pid == second && $0.title == "Birch" })?.id,
+              idle()
+        else { print("No focus change");failed = true;return }
+        picker.model.click(id)
+        guard await check("choose Birch in second app",{
+            peer.isActive && Access.element(second).focused?.name == "Birch" && !picker.shown && !engine.activation.busy
+        }),CommandLine.arguments.contains("--group-keys") else { return }
+
+        // Route only synthetic key codes into this isolated engine. No
+        // global event tap and no changes to the user's keyboard settings.
+        let manual = prefs.appDock
+        prefs.appDock.recentGroupsFirst = true
+        bar.settingsChanged(from:manual)
+        guard await check("recent peer first in grid and previews",{
+            bar.groupIcons[key]?.members.first?.id == otherIdentifier &&
+            bar.groupApps(key) == [peer,owner] && prefs.appDock.groups == manual.groups
+        }) else { return }
+        prefs.value.keyboard.enabled = true
+        prefs.value.keyboard.delay = 90
+        prefs.value.keyboard.style = .strip
+        let acceptWindow = engine.keyboard.accept
+        engine.keyboard.accept = { (owner.isActive || peer.isActive) && idle() }
+        func keyDown(_ code:UInt16 = 50,reverse:Bool = false) {
+            let flags = Shortcut.command | (reverse ? Shortcut.shift:0)
+            let consumed = engine.keyboard.route(.keyDown,code,flags)
+            _ = engine.keyboard.route(.keyUp,code,flags)
+            if !consumed { print("Key declined",code);failed = true }
+        }
+        func release() {
+            if !idle() { engine.cancel();failed = true;return }
+            _ = engine.keyboard.route(.flagsChanged,55,0)
+        }
+        guard !engine.keyboard.enabled,idle() else { failed = true;return }
+        keyDown()
+        guard await check("keyboard opt-out",{
+            picker.shown && picker.model.cards.count == 4 &&
+                picker.model.cards.allSatisfy { $0.id.pid == second && $0.appIcon == nil }
+        }) else { return }
+        keyDown(53)
+        prefs.appDock.keyboardGroupWindows = true
+        prefs.appDock.groupPreviews = false
+        prefs.value.excluded[identifier] = [.keyboard]
+        keyDown()
+        guard await check("keyboard exclusion",{ picker.shown && picker.model.cards.count == 4 }) else { return }
+        keyDown(53)
+        prefs.value.excluded[identifier] = [.dock]
+        prefs.value.setPrivacy(.private,for:identifier)
+        configure()
+        keyDown()
+        guard await check("hold opens mixed keyboard strip",{
+            let cards = picker.model.cards
+            return picker.shown && picker.model.name == "Studio" && picker.model.edge == nil &&
+                picker.model.style == .strip && cards.count == 8 && picker.model.position == 1 &&
+                cards.prefix(4).allSatisfy { $0.id.pid == second && $0.appIcon != nil } &&
+                cards.suffix(4).allSatisfy { $0.id.pid == first && $0.previewHidden && $0.image == nil && !letters.contains($0.title) }
+        }) else { return }
+        let order = picker.model.cards.map(\.id)
+        for i in 2...8 {
+            keyDown()
+            guard picker.model.selected == order[i%8],picker.model.cards.map(\.id) == order else {
+                print("Group order changed",i);failed = true;return
+            }
+        }
+        keyDown(reverse:true)
+        guard picker.model.selected == order.last else { failed = true;return }
+        keyDown(53)
+        guard !picker.shown,peer.isActive else { failed = true;return }
+        print("Group full round, reverse and Escape PASS")
+        prefs.value.excluded = [:]
+        prefs.value.setPrivacy(.normal,for:identifier)
+        configure()
+        keyDown()
+        release()
+        guard await check("quick previous window stays in peer",{
+            !engine.keyboardBusy && !engine.activation.busy && !picker.shown &&
+                peer.isActive && Access.element(second).focused?.name == "Amber"
+        }) else { return }
+        for _ in 0..<4 { keyDown() }
+        guard await check("four queued presses reach next app",{
+            picker.shown && picker.model.position == 4 && picker.model.selected?.pid == first
+        }) else { return }
+        let title = picker.model.cards[4].title
+        release()
+        guard await check("release focuses exact peer window",{
+            !engine.activation.busy && !picker.shown && owner.isActive && Access.element(first).focused?.name == title &&
+                bar.groupIcons[key]?.members.first?.id == identifier
+        }),idle() else { failed = true;return }
+        for name in letters where name != title { send("close "+name) }
+        guard await check("one remaining window",{ Access.element(first).windows.count == 1 }) else { return }
+        keyDown()
+        release()
+        guard await check("single window crosses group on first tap",{
+            !engine.activation.busy && !picker.shown && peer.isActive && Access.element(second).focused?.name == "Amber" &&
+                bar.groupIcons[key]?.members.first?.id == otherIdentifier
+        }) else { return }
+        bar.moveMember(identifier,in:prefs.appDock.groups[0],to:0)
+        guard await check("drag returns to saved order",{
+            bar.groupIcons[key]?.members.map(\.id) == manual.groups[0].apps && prefs.appDock.groups == manual.groups
+        }) else { return }
+        bar.refresh()
+        guard await check("active peer first on refresh",{
+            bar.groupIcons[key]?.members.first?.id == otherIdentifier
+        }) else { return }
+        let recent = prefs.appDock
+        prefs.appDock.recentGroupsFirst = false
+        bar.settingsChanged(from:recent)
+        guard await check("manual grid restored",{
+            bar.groupIcons[key]?.members.map(\.id) == manual.groups[0].apps &&
+                bar.groupApps(key,for:.keyboard,startingWith:peer) == [peer,owner]
+        }),idle() else { failed = true;return }
+
+        // The active app can stay open with no windows. Use the actual key
+        // acceptance check for the empty app, still without a global tap.
+        let closeAll = letters.map { "close "+$0+"\n" }.joined()
+        otherCommands.fileHandleForWriting.write(Data(closeAll.utf8))
+        guard await check("no remaining windows in peer",{ Access.element(second).windows.isEmpty }),
+              idle() else { failed = true;return }
+        if !peer.isActive { peer.activate(options:[]) }
+        guard await check("empty app can reach other group window",{ peer.isActive && acceptWindow() }) else { return }
+        prefs.value.excluded[identifier] = [.keyboard]
+        guard !acceptWindow() else { print("Empty app intercepted excluded peer");failed = true;return }
+        prefs.value.excluded = [:]
+        engine.keyboard.accept = { idle() && acceptWindow() }
+        keyDown()
+        release()
+        _ = await check("empty app yields to open group window",{
+            !engine.activation.busy && !picker.shown && owner.isActive && Access.element(first).focused?.name == title
+        })
     }
 
     // Click through the real NSControl accessibility action. No pointer
@@ -1115,7 +1596,8 @@ struct NativeTest {
             defer { prefs.dockChanged = nil }
             let a = "com.apple.finder",b = "com.apple.Safari",c = "com.apple.mail"
             let initial = ax.focused?.name
-            let hotkey = DockNumberKeys.controlOptionCommand
+            let commandOnly = CommandLine.arguments.contains("--command-numbers")
+            let hotkey:DockNumberKeys = commandOnly ? .command:.controlOptionCommand
             prefs.appDock.numberKeys = hotkey
             let slot = dock.numberKeys.hint(0)
             guard slot == hotkey.label+"1",dock.numberKeys.hint(1) == nil else {
@@ -1125,7 +1607,21 @@ struct NativeTest {
             probe.configure(hotkey,count:1,avoiding:nil)
             guard probe.hint(0) == nil else { print("Conflict");failed = true;return }
             probe.stop()
-            dock.numberKeys.invoke(0)
+            if commandOnly {
+                // Only send ⌘1 to our active fixture while we own the shortcut.
+                guard owner.isActive,owner.processIdentifier == child.processIdentifier,
+                      NSWorkspace.shared.frontmostApplication == owner,CGPreflightPostEventAccess(),
+                      NSEvent.pressedMouseButtons == 0,
+                      CGEventSource.flagsState(.hidSystemState).rawValue & Shortcut.mask == 0,
+                      let down = CGEvent(keyboardEventSource:nil,virtualKey:18,keyDown:true),
+                      let up = CGEvent(keyboardEventSource:nil,virtualKey:18,keyDown:false) else {
+                    print("Needs idle fixture and keyboard event access");failed = true;return
+                }
+                for event in [down,up] {
+                    event.flags = .maskCommand
+                    event.post(tap:.cghidEventTap)
+                }
+            } else { dock.numberKeys.invoke(0) }
             guard await check("number cycles a real window",{ !engine.activation.busy && ax.focused?.name != initial }) else { return }
             prefs.appDock.numberKeys = .off
             probe.configure(hotkey,count:2,avoiding:Shortcut(key:19,modifiers:hotkey.mask,label:"2"))
@@ -1134,6 +1630,7 @@ struct NativeTest {
             }
             probe.stop()
             print("Dock hotkey conflicts and cleanup PASS")
+            if commandOnly { return }
             var cfg = prefs.appDock
             cfg.pinned = [a,b,c]
             prefs.appDock = cfg
@@ -1205,7 +1702,7 @@ struct NativeTest {
         }
         for surface in dock.hosts {
             guard let box = surface.layout.rect(for:.app(identifier)),
-                  let (app,anchor) = dock.hit(CGPoint(x:box.midX,y:box.midY)),app == owner,anchor.appDock,
+                  let (target,anchor) = dock.hit(CGPoint(x:box.midX,y:box.midY)),target == .app(owner),anchor.appDock,
                   anchor.display == surface.screen,anchor.icon == box,anchor.edge == .bottom
             else { print("Bad direct hit");failed = true;return }
         }
@@ -1466,7 +1963,14 @@ struct NativeTest {
             failed = true
             return
         }
-        if CommandLine.arguments.contains("--app-dock") || CommandLine.arguments.contains("--dock-spaces") {
+        let dockSpaces = CommandLine.arguments.contains("--dock-spaces") || CommandLine.arguments.contains("--dock-displays")
+        if groupTest {
+            guard otherChild.isRunning,let peer = NSRunningApplication(processIdentifier:otherChild.processIdentifier),
+                  peer.bundleIdentifier == otherIdentifier else { failed = true;return }
+            await testDockGroups(owner,peer)
+            return
+        }
+        if CommandLine.arguments.contains("--app-dock") || dockSpaces {
             if !owner.isActive {
                 let events:[CGEventType] = [.mouseMoved,.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel]
                 guard NSWorkspace.shared.frontmostApplication == original,NSEvent.pressedMouseButtons == 0,
@@ -1475,7 +1979,7 @@ struct NativeTest {
                 owner.activate(options:[])
                 await wait(0.5)
             }
-            if CommandLine.arguments.contains("--dock-spaces") { await testDockSpaces(owner) }
+            if dockSpaces { await testDockSpaces(owner) }
             else { await testAppDock(owner) }
             return
         }

@@ -302,6 +302,7 @@ extension AppDock {
             list.addItem(.separator())
             for member in group.members {
                 let row = AppDockCommand(member.name) { [weak self] in self?.launch(member.id) }
+                if attention.since[member.id] != nil { row.title += "  ❗" }
                 row.isEnabled = member.available
                 row.image = member.image.copy() as? NSImage
                 row.image?.size = CGSize(width:18,height:18)
@@ -320,10 +321,12 @@ extension AppDock {
                     let choices = NSMenu()
                     for member in group.members {
                         let row = AppDockCommand(member.name) { [weak self] in self?.launch(member.id) }
+                        if attention.since[member.id] != nil { row.title += "  ❗" }
                         row.isEnabled = member.available
                         choices.addItem(row)
                     }
-                    list.addItem(withTitle:group.name,action:nil,keyEquivalent:"").submenu = choices
+                    let marked = group.members.contains { attention.since[$0.id] != nil }
+                    list.addItem(withTitle:group.name+(marked ? "  ❗":""),action:nil,keyEquivalent:"").submenu = choices
                     continue
                 }
                 guard let id = extra.identifier,let icon = icons[id] else { continue }
@@ -333,6 +336,7 @@ extension AppDock {
                     else if self.engine?.prefs.appDock.pinned.contains(id) == true { self.launch(id) }
                 }
                 row.image = icon.image.copy() as? NSImage
+                if attention.since[id] != nil { row.title += "  ❗" }
                 row.image?.size = CGSize(width:20,height:20)
                 list.addItem(row)
             }

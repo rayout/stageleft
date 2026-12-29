@@ -27,6 +27,52 @@ struct Render {
         var number = 0
 
         if args.contains("--dock-changes") {
+            // Attention must not change hit targets or wake a hidden panel.
+            var sample = AppDockOptions()
+            sample.showFolders = false
+            sample.indicator = .number
+            sample.pinned = ["test.A","test.B","test.C"]
+            sample.makeGroup(["test.A","test.B"])
+            let group = AppDockItem.group(sample.groups[0].id)
+            let icon = AppDockIcon(name:"Test",image:Brand.icon,running:true,count:3)
+            let ids = ["test.C","test.D","test.E"]
+            for edge:Edge in [.left,.bottom,.right] {
+                sample.edge = edge
+                let area = CGRect(x:0,y:0,width:500,height:500)
+                let layout = AppDockLayout(sample,ids:ids,active:nil,area:area)
+                let strip = AppDockStrip(layout:layout,style:Options(),icons:["test.C":icon],sample:true)
+                let frames = strip.tiles.mapValues(\.frame)
+                let button = strip.tiles[.app("test.C")]!
+                let label = button.accessibilityLabel()
+                strip.showAttention(["test.A":2,"test.B":4,"test.C":5,"test.Grid":3],launcher:"test.Grid")
+                precondition(strip.tiles[group]?.attentionSince == 4 && strip.tiles[.launcher]?.attentionSince == 3)
+                precondition(button.attentionSince == 5 && button.accessibilityLabel() != label)
+                precondition(strip.tiles[.app("test.D")]?.attentionSince == nil)
+                strip.showAttention(["test.A":2])
+                precondition(strip.tiles[group]?.attentionSince == 2 && button.attentionSince == nil)
+                strip.showAttention([:])
+                precondition(button.accessibilityLabel() == label && strip.tiles.values.allSatisfy { $0.attentionSince == nil })
+                precondition(strip.tiles.mapValues(\.frame) == frames)
+                let live = AppDockLayout(sample,ids:ids+["test.A"],active:nil,area:area)
+                let running = AppDockStrip(layout:live,style:Options(),icons:["test.A":icon],sample:true)
+                running.showAttention(["test.A":1])
+                precondition(running.tiles[.app("test.A")]?.attentionSince == 1 && running.tiles[group]?.attentionSince == nil)
+                var compact = sample
+                compact.showGroupedAppsSeparately = false
+                let separate = compact.items(running:ids+["test.A","test.B"],installed:[],counts:[:],attention:["test.A"])
+                let compactLayout = AppDockLayout(compact,ids:separate,active:"test.A",area:area)
+                let combined = AppDockStrip(layout:compactLayout,style:Options(),icons:[:],sample:true)
+                combined.showAttention(["test.A":1,"test.B":2])
+                precondition(combined.tiles[.app("test.A")] == nil && combined.tiles[group]?.attentionSince == 2)
+                let small = AppDockLayout(sample,ids:ids,active:nil,area:CGRect(x:0,y:0,width:150,height:150))
+                let overflow = AppDockStrip(layout:small,style:Options(),icons:[:],sample:true)
+                overflow.showAttention(["test.B":4])
+                precondition(overflow.tiles[.more]?.attentionSince == 4)
+                overflow.showAttention(["test.D":6])
+                precondition(overflow.tiles[.more]?.attentionSince == 6)
+                overflow.showAttention([:])
+                precondition(overflow.tiles[.more]?.attentionSince == nil)
+            }
             prefs.value.onboarded = true
             prefs.value.keyboard.enabled = false
             prefs.value.dock.enabled = false
@@ -67,7 +113,7 @@ struct Render {
             prefs.appDock.hide("test.app")
             bar.settingsChanged(from:old)
             precondition(scans == 1)
-            precondition(engine.replacesSystemDock && writes == 1)
+            precondition(engine.replacesSystemDock && system.noBouncing == true && writes == 1)
             // Switching modes must never reapply the system Dock override.
             for mode in AppDockOptions.Visibility.allCases {
                 let old = prefs.appDock
@@ -83,6 +129,10 @@ struct Render {
                     app.unhideWithoutActivation()
                     guard visible else { print("Hiding the app also hid the launcher");exit(9) }
                 }
+                let visible = host.window.isVisible
+                host.strip.showAttention(["test.Grid":ProcessInfo.processInfo.systemUptime],launcher:"test.Grid")
+                precondition(host.window.isVisible == visible)
+                host.strip.showAttention([:])
                 precondition(engine.replacesSystemDock && writes == 1)
             }
             let before = prefs.appDock
@@ -190,6 +240,81 @@ struct Render {
             options.theme = theme
             prefs.value = options
             let prefix = theme.rawValue+"-"
+            if args.contains("--group-previews") {
+                options.onboarded = true
+                options.motion = false
+                options.dock.style = .auto
+                prefs.value = options
+                prefs.appDock.enabled = true
+                prefs.appDock.groupPreviews = true
+                prefs.appDock.showGroupedAppsSeparately = false
+                prefs.appDock.recentGroupsFirst = true
+                prefs.appDock.keyboardGroupWindows = true
+                options.keyboard.enabled = true
+                prefs.value = options
+                prefs.appDock.numberKeys = .command
+                settings.access = .init(control:true,dock:.allowed,full:true,images:true,keyboard:true)
+                settings.page = .appDock
+                settings.dockSection = .actions
+                let saved = Preferences(defaults:defaults).appDock
+                precondition(saved.groupPreviews && !saved.showGroupedAppsSeparately)
+                precondition(saved.recentGroupsFirst && saved.keyboardGroupWindows)
+                try save(SettingsView(model:settings,prefs:prefs),790,710,prefix+"group-toggle")
+                settings.page = .keyboard
+                try save(SettingsView(model:settings,prefs:prefs),790,740,prefix+"group-keyboard")
+
+                // Large groups must keep every row and allow scrolling. Use
+                // synthetic entries with no AX window or capture identifier.
+                let panel = PickerPanel(),screen = NSScreen.screens.first!
+                let anchor = Anchor(edge:.left,icon:CGRect(x:screen.frame.minX,y:screen.frame.midY,width:48,height:48),
+                                    display:screen,appDock:true,group:(UUID(),"Studio"))
+                let rows = (1...24).map { i in
+                    Candidate(id:WindowID(pid:getpid(),token:UInt64(i)),app:.current,window:nil,closeButton:nil,
+                        captureID:nil,menu:nil,title:"Document",rawTitle:"Document",bounds:nil,minimized:false,
+                        fullScreen:false,selected:false,isOtherSpace:false,selectable:true)
+                }
+                panel.prepare(rows,selection:rows.first?.id,options:options,anchor:anchor)
+                precondition(panel.model.profile.style == .grid && panel.model.name == "Studio")
+                precondition(panel.model.cards.map(\.id) == rows.map(\.id) && Set(panel.model.cards.map(\.title)).count == 24)
+                panel.hide()
+                panel.prepare(rows,selection:rows[1].id,options:options,anchor:nil,groupName:"Studio")
+                precondition(panel.model.profile.style == .strip && panel.model.edge == nil && panel.model.name == "Studio")
+                precondition(panel.model.cards.allSatisfy { $0.appIcon != nil })
+                panel.hide()
+                var list = options
+                list.dock.style = .list
+                panel.prepare(rows,selection:nil,options:list,anchor:anchor)
+                precondition(panel.model.style == .list && panel.thumbnails.captureCount == 0)
+                panel.hide()
+
+                let picker = PickerState()
+                Demo.fill(picker,options:options,source:.dock,count:4,edge:.left)
+                picker.name = tr("Работа","Work")
+                picker.icon = NSImage(systemSymbolName:"square.grid.2x2.fill",accessibilityDescription:nil)
+                let apps = [("Finder","com.apple.finder"),("Preview","com.apple.Preview"),
+                            ("Notes","com.apple.Notes"),("Notes","com.apple.Notes")]
+                for (i,app) in apps.enumerated() {
+                    let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier:app.1).map {
+                        NSWorkspace.shared.icon(forFile:$0.path)
+                    }
+                    let status = [app.0,picker.cards[i].status].filter { !$0.isEmpty }.joined(separator:" · ")
+                    picker.cards[i] = Card(id:picker.cards[i].id,title:picker.cards[i].title,status:status,current:i == 0,
+                        canClose:true,image:i == 3 ? nil:Demo.art[i],appIcon:icon ?? Brand.icon,previewHidden:i == 3)
+                }
+                try save(PickerBody(model:picker),picker.size.width,picker.size.height,prefix+"group-cards")
+                continue
+            }
+            if args.contains("--peek") {
+                let picker = PickerState()
+                options.dock.style = .strip
+                options.dock.size = 0
+                Demo.fill(picker,options:options,source:.dock,count:3,area:CGSize(width:830,height:520))
+                picker.hover = picker.cards[0].id
+                picker.thumbnailOnly = picker.hover
+                picker.cards[0].rememberedAt = Date()
+                try save(PickerBody(model:picker),picker.size.width,picker.size.height,prefix+"peek")
+                continue
+            }
             if args.contains("--diagnostics") {
                 settings.page = .general
                 settings.access = .init(control:false,dock:.refused,full:false,images:false,keyboard:false)
@@ -220,7 +345,7 @@ struct Render {
                     if part == .actions {
                         bar.surface = .solid
                         bar.indicator = .line
-                        bar.numberKeys = .optionCommand
+                        bar.numberKeys = args.contains("--command-numbers") ? .command:.optionCommand
                         bar.setClick(.focusOrPreviews,for:"com.apple.finder")
                     }
                     if part == .apps { _ = bar.pinFolder(URL(fileURLWithPath:"/Sample/Projects",isDirectory:true)) }

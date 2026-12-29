@@ -181,14 +181,26 @@ struct CoreTests {
     }
 
     static func checkPeek() {
-        let target = CGRect(x:150,y:240,width:1200,height:600)
+        let target = CGRect(x:150,y:240,width:900,height:450)
         for width in [192,220,420,550] {
             Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:width,height:width/2),scale:1) == nil)
         }
         Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:680,height:340),scale:2) == nil)
         Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:1440,height:720),scale:2)
-                     == CGRect(x:390,y:360,width:720,height:360))
+                     == CGRect(x:240,y:285,width:720,height:360))
         Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:1440,height:720),scale:1) == target)
+        Checks.check(PeekLayout.requestedPixels(target,scale:2) == 1800 && PreviewWindow.savedPixels == 1800)
+        Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:704,height:352),scale:2) == nil)
+        Checks.check(PeekLayout.sharpFrame(target,pixels:CGSize(width:720,height:360),scale:2)?.width == 360)
+        let desk = CGRect(x:0,y:0,width:2560,height:1410)
+        for y in [12,540,1100] {
+            let picker = CGRect(x:88,y:y,width:320,height:288)
+            for width in [912,1120,1800,2560] {
+                let area = PeekLayout.image(in:desk,avoiding:picker,size:CGSize(width:width,height:width/2))
+                Checks.check(area == CGRect(x:830,y:480,width:900,height:450))
+                Checks.check(PeekLayout.sharpFrame(area!,pixels:CGSize(width:1800,height:900),scale:2) == area)
+            }
+        }
         let gap = CGRect(x:50,y:30,width:520,height:260)
         Checks.check(PeekLayout.requestedPixels(gap,scale:1) == 600)
         Checks.check(PeekLayout.requestedPixels(gap,scale:2) == 1040)
@@ -199,17 +211,15 @@ struct CoreTests {
         for panel in [CGRect(x:-1910,y:145,width:275,height:890),CGRect(x:-330,y:460,width:290,height:565),
                       CGRect(x:-1370,y:118,width:810,height:265),CGRect(x:-1370,y:505,width:810,height:265)] {
             for source in [wide,CGSize(width:400,height:910),CGSize(width:718,height:718)] {
-                for saved in [true,false] {
-                    let f = PeekLayout.image(in:screen,avoiding:panel,size:source,saved:saved)!
-                    Checks.check(screen.contains(f) && !f.intersects(panel))
-                    Checks.check(!panel.intersects(f.offsetBy(dx:0,dy:-42)))
-                    Checks.check(max(f.width,f.height) <= (saved ? 760:1440))
-                    Checks.check(abs(f.width*source.height/(f.height*source.width)-1) < 0.01)
-                }
+                let f = PeekLayout.image(in:screen,avoiding:panel,size:source)!
+                Checks.check(screen.contains(f) && !f.intersects(panel))
+                Checks.check(!panel.intersects(f.offsetBy(dx:0,dy:-42)))
+                Checks.check(max(f.width,f.height) <= 900)
+                Checks.check(abs(f.width*source.height/(f.height*source.width)-1) < 0.01)
             }
         }
-        Checks.check(PeekLayout.image(in:screen,avoiding:screen,size:wide,saved:false) == nil)
-        Checks.check(PeekLayout.image(in:screen,avoiding:.zero,size:.zero,saved:false) == nil)
+        Checks.check(PeekLayout.image(in:screen,avoiding:screen,size:wide) == nil)
+        Checks.check(PeekLayout.image(in:screen,avoiding:.zero,size:.zero) == nil)
         let old = try! JSONDecoder().decode(Profile.self,from:Data(#"{"enabled":true,"style":"strip","size":1,"delay":250,"dismiss":180}"#.utf8))
         Checks.check(old.showsPeek)
         let m = PickerState()

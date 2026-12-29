@@ -142,6 +142,11 @@ struct DockItem {
     }
 }
 
+enum DockHoverTarget:Equatable {
+    case app(NSRunningApplication)
+    case group(UUID)
+}
+
 final class DockWatcher {
     private let hitTest:(CGPoint)->DockItem?
     init(hitTest:@escaping (CGPoint)->DockItem? = DockItem.hit) { self.hitTest = hitTest }
@@ -166,7 +171,7 @@ final class DockWatcher {
     private var keysAtPress:UInt32 = 0
     private var keyCount:UInt32 { CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown) }
     private(set) var icon: Anchor?
-    private var owner: NSRunningApplication?
+    private var target:DockHoverTarget?
     weak var switcher: Switcher?
 
     func observePanel() {
@@ -217,7 +222,7 @@ final class DockWatcher {
     func suppress() {
         file.resetTarget()
         transit = DockTransit()
-        if owner != nil { blocked = true }
+        if target != nil { blocked = true }
         pending?.cancel()
         pending = nil
         closeWork?.cancel()
@@ -227,7 +232,7 @@ final class DockWatcher {
     private func clear() {
         suppress()
         icon = nil
-        owner = nil
+        target = nil
         inside = false
         blocked = false
     }
@@ -302,7 +307,7 @@ final class DockWatcher {
         timer?.invalidate()
         timer = nil
         clear()
-        owner = app
+        target = .app(app)
         inside = true
         icon = anchor
     }
@@ -406,7 +411,7 @@ final class DockWatcher {
         // Our own cells already know their owner and exact screen frame.
         // They do not require AX access to the macOS Dock.
         if s.appDock.contains(point) {
-            if let (app,anchor) = s.appDock.hit(point) { enter(app,anchor) }
+            if let (target,anchor) = s.appDock.hit(point) { enter(target,anchor) }
             else { leave() }
             return
         }
@@ -435,24 +440,24 @@ final class DockWatcher {
                 guard rect.contains(NSEvent.mouseLocation) else { return }
                 guard let edge = DockGeometry.edge(for:rect,vertical:hit.vertical,in:screen.frame)
                 else { self.leave();return }
-                self.enter(hit.owner, Anchor(edge:edge,icon:rect,display:screen))
+                self.enter(.app(hit.owner), Anchor(edge:edge,icon:rect,display:screen))
             }
         }
     }
 
-    private func enter(_ app:NSRunningApplication, _ next:Anchor) {
+    private func enter(_ item:DockHoverTarget, _ next:Anchor) {
         guard let s = switcher else { return }
         closeWork?.cancel()
         closeWork = nil
         inside = true
-        let unchanged = owner == app && icon?.appDock == next.appDock && icon?.display == next.display
+        let unchanged = target == item && icon?.appDock == next.appDock && icon?.display == next.display
         icon = next
         if unchanged { return }
         if s.dockBusy { s.cancel() }
         transit = DockTransit()
         pending?.cancel()
         blocked = false
-        owner = app
+        target = item
         generation &+= 1
         let stamp = generation
         let dragging = file.active
@@ -463,14 +468,14 @@ final class DockWatcher {
                 icon.icon.insetBy(dx:-3,dy:-3).contains(NSEvent.mouseLocation),
                 self.file.active == dragging,self.buttonsAllowed
             else { return }
-            self.switcher?.hover(app,at:icon,preparing:true,fileDrag:dragging)
+            self.switcher?.hover(item,at:icon,preparing:true,fileDrag:dragging)
             guard self.switcher?.dockBusy == true, stamp == self.generation else { return }
             let reveal = DispatchWorkItem { [weak self] in
                 guard let self, self.generation == stamp, let s = self.switcher, s.dockBusy else { return }
-                guard self.inside, !self.blocked, let latest = self.icon, self.owner == app,
+                guard self.inside, !self.blocked, let latest = self.icon, self.target == item,
                       latest.icon.insetBy(dx:-3,dy:-3).contains(NSEvent.mouseLocation),
                       self.file.active == dragging,self.buttonsAllowed else { s.cancel(); self.clear(); return }
-                s.showHover(app,at:latest)
+                s.showHover(item,at:latest)
             }
             self.pending = reveal
             DispatchQueue.main.asyncAfter(deadline:deadline,execute:reveal)

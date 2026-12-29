@@ -70,12 +70,14 @@ final class Thumbnails {
     func begin(_ candidates:[Candidate],model:PickerState) {
         clear()
         model.visibility = { _,_ in }
-        guard model.style != .list, !candidates.isEmpty,
-              candidates.allSatisfy({ candidate in
-                  guard let bundle = candidate.app.bundleIdentifier else { return false }
-                  return model.options.privacy(for:bundle) == .normal
-              }) else { return }
-        self.candidates = candidates
+        guard model.style != .list else { return }
+        // A group can contain protected and unprotected apps. Keep protected
+        // windows out of both source matching and in-memory preview lookup.
+        self.candidates = candidates.filter { candidate in
+            guard let bundle = candidate.app.bundleIdentifier else { return false }
+            return model.options.privacy(for:bundle) == .normal
+        }
+        guard !self.candidates.isEmpty else { return }
         self.model = model
         maxPixels = model.layout.previewPixels
         let stamp = revision
@@ -93,7 +95,7 @@ final class Thumbnails {
     }
 
     private func display(_ id:WindowID,visible onScreen:Bool,batch:Bool = false) {
-        guard let model, model.cards.contains(where:{ $0.id == id && $0.enabled }) else { return }
+        guard let model, model.cards.contains(where:{ $0.id == id && $0.enabled && !$0.previewHidden }) else { return }
         if onScreen {
             visible.insert(id)
             if !completed.contains(id),!wanted.contains(id),requests[id] == nil,restoring[id] == nil {
@@ -275,7 +277,10 @@ final class Thumbnails {
             let id = dequeue(model)
             guard visible.contains(id), !completed.contains(id), requests[id] == nil,
                   let entry = candidates.first(where:{ $0.id == id }) else { continue }
-            let pixels = maxPixels
+            // These windows cannot supply a second still in detail(for:).
+            // Keep enough pixels on the first read if no cached frame exists.
+            let singleRead = entry.isOtherSpace || entry.minimized || entry.app.isHidden
+            let pixels = singleRead && model.profile.showsPeek ? PeekLayout.maximumPixels:maxPixels
             requests[id] = Task { @MainActor [weak self,weak model] in
                 guard let self, self.revision == stamp, !Task.isCancelled, let model else { return }
                 let image:ImageResult?

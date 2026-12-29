@@ -56,9 +56,9 @@ struct PreviewWindow {
         }
     }
 
-    // The largest stack tile needs 868 physical pixels at 2x. Keep just
-    // one reduced bitmap per window, never its full Retina surface.
-    static let savedPixels = 1024
+    // A hidden window cannot supply a second still on hover. The one
+    // retained bitmap must cover the same 2x target as a visible window.
+    static let savedPixels = PeekLayout.maximumPixels
 
     // During a stage animation a window may have left the strip but still
     // be far smaller than its AX bounds. Wait for a full-size surface.

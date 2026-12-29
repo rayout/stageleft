@@ -1,6 +1,44 @@
 import AppKit
+import Carbon.HIToolbox
 
 @main struct AppDockTests {
+    private static func checkFullScreenDisplays() {
+        let primary = CGRect(x:0,y:0,width:1920,height:1080)
+        let lower = CGRect(x:-160,y:-900,width:1440,height:900)
+        let usable = CGRect(x:0,y:30,width:1920,height:1050)
+        let displays:[AppDockFullScreen.Display] = [(primary,usable),(lower,CGRect(x:-160,y:1104,width:1440,height:876))]
+        func row(_ pid:pid_t,_ id:CGWindowID,_ bounds:CGRect,shown:Bool = true,layer:Int = 0,alpha:Double = 1) -> [String:Any] {
+            [kCGWindowOwnerPID as String:pid,kCGWindowNumber as String:id,kCGWindowLayer as String:layer,
+             kCGWindowIsOnscreen as String:shown,kCGWindowAlpha as String:alpha,
+             kCGWindowBounds as String:bounds.dictionaryRepresentation]
+        }
+        let first = row(10,11,usable)
+        let second = row(10,12,displays[1].area)
+        let hidden = [row(10,11,usable,shown:false),row(10,11,usable,layer:25),row(10,11,usable,alpha:0),
+                      row(10,11,CGRect(x:18,y:90,width:180,height:124))]
+        precondition(AppDockFullScreen.visible(displays,rows:hidden) { _,_ in fatalError() }.isEmpty)
+        let full = AppDockFullScreen.visible(displays,rows:[first,second]) { candidate,rect in
+            // Same app on both displays, but only the first is in full screen.
+            candidate.pid == 10 && WindowImageRef.sameFrame(usable,rect)
+        }
+        precondition(full == [AppDockFullScreen(display:primary,pid:10,window:11)])
+        let both = AppDockFullScreen.visible(displays,rows:[second,first,first]) { _,_ in true }
+        precondition(both.map(\.display) == [lower,primary])
+        let chat = AppDockActivity(focused:CGRect(x:150,y:1250,width:640,height:380))
+        let bar = CGRect(x:8,y:200,width:76,height:600)
+        let otherBar = CGRect(x:300,y:-880,width:640,height:76)
+        for mode in [AppDockOptions.Visibility.always,.smart] {
+            precondition(chat.hides(mode,bar:bar,display:primary,primaryTop:1080,fullScreens:full))
+            precondition(!chat.hides(mode,bar:otherBar,display:lower,primaryTop:1080,fullScreens:full))
+            precondition(chat.hides(mode,bar:otherBar,display:lower,primaryTop:1080,fullScreens:both))
+            precondition(!chat.hides(mode,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
+        }
+        let maximized = AppDockActivity(focused:usable)
+        precondition(!maximized.hides(.always,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
+        precondition(maximized.hides(.smart,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
+        precondition(chat.hides(.edge,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
+    }
+
     // The test suite and previews never attach a live Dock writer.
     private static func checkSystemDock(_ defaults:UserDefaults) {
         typealias State = SystemDockSettings
@@ -28,7 +66,8 @@ import AppKit
                 let dock = controller()
                 let start = writes
                 dock.setHidden(true)
-                precondition(current.autoHide == true && current.delay == max(1000,delay ?? 0) && dock.replaced)
+                precondition(current.autoHide == true && current.delay == max(1000,delay ?? 0) &&
+                             current.noBouncing == true && dock.replaced)
                 let first = reads
                 for _ in 0..<25 { dock.setHidden(true) }
                 precondition(reads == first)
@@ -36,6 +75,26 @@ import AppKit
                 dock.setHidden(false)
                 precondition(current == old && !dock.replaced && writes == start + (old == old.hidden ? 0:2))
             }
+        }
+        // A missing preference differs from an explicit false, even though
+        // both allow the system to bounce attention requests.
+        for value:Bool? in [nil,false,true] {
+            let old = State(autoHide:true,delay:1400,noBouncing:value)
+            current = old
+            let dock = controller()
+            let start = writes
+            dock.setHidden(true)
+            precondition(current.noBouncing == true && current.delay == 1400)
+            dock.restoreOnExit()
+            precondition(current == old && writes == start + (value == true ? 0:2))
+        }
+        let legacy = try! PropertyListSerialization.data(fromPropertyList:["autoHide":false,"delay":0.2] as [String:Any],
+                                                        format:.binary,options:0)
+        for value:Bool? in [nil,false,true] {
+            defaults.set(legacy,forKey:"StageLeft.systemDockRestore.1")
+            current = State(autoHide:true,delay:1000,noBouncing:value)
+            controller().setHidden(false)
+            precondition(current == State(autoHide:false,delay:0.2,noBouncing:value))
         }
         current = State(delay:0.15)
         var dock = controller()
@@ -46,8 +105,9 @@ import AppKit
         current = State()
         dock.setHidden(true)
         current.delay = 0.75
+        current.noBouncing = false
         dock.setHidden(false)
-        precondition(current == State(delay:0.75))
+        precondition(current == State(delay:0.75,noBouncing:false))
 
         // A restart while enabled retains the first snapshot. Starting
         // disabled after a crash must also release an abandoned override.
@@ -84,6 +144,27 @@ import AppKit
         access.replacesSystemDock = false
         precondition(access.missingTargets(for:options) == ["com.apple.dock"])
         print("System Dock: restoration, custom values, external changes, failure, relaunch and permissions passed")
+    }
+
+    @MainActor private static func checkAttention() {
+        let records = """
+        { "LSASN"=ASN:0x0-0x123:, "LSWantsAttention"=true, "pid"=513 }
+        ---
+        { "pid"=514, "LSWantsAttention"=false }
+        ---
+        { "pid"=515 }
+        ---
+        { "LSWantsAttention"=true }
+        ---
+        { "pid" = 516, "LSWantsAttention" = 1 }
+        ---
+        { "pid"=517, "LSWantsAttention"=10 }
+        """
+        precondition(AppDockAttention.requestingPIDs(records) == [513,516])
+        precondition(AppDockAttention.requestingPIDs("").isEmpty)
+        precondition(AppDockTile.lift(at:0) == 0 && AppDockTile.lift(at:0.24) == 1)
+        precondition(AppDockTile.lift(at:0.48) == 0 && abs(AppDockTile.lift(at:0.665)-0.6) < 0.001)
+        precondition(AppDockTile.lift(at:0.85) == 0 && AppDockTile.lift(at:10) == 0)
     }
 
     // On-demand live comparison. Only classifications, no user titles,
@@ -152,6 +233,9 @@ import AppKit
         config.pin(b,at:0)
         precondition(config.pinned == [b,a,c])
         config.hide(a)
+        checkAttention()
+        precondition(config.items(running:[a,b,d,d],installed:[a,c],counts:[a:0,b:0,d:0],attention:[a,d]) == [b,c,d])
+        precondition(config.items(running:[b],installed:[a,c],counts:[b:0],attention:[d]) == [b,c])
         precondition(config.items(running:[a,b,d,d],installed:[a,c],counts:[a:3,b:0,d:0]) == [b,c])
         precondition(config.items(running:[b,d],installed:[a,c],counts:[b:2]) == [b,c,d])
         config.windowsOnly = false
@@ -193,7 +277,24 @@ import AppKit
         precondition(retained.appDock.visibility == .always && retained.appDock.hideSystemDock)
         precondition(migrated.enabled && migrated.pinned == [a] && migrated.hidden == [b] && migrated.size == 48)
         precondition(migrated.edge == .right && migrated.click == .focusOrPreviews && migrated.visibility == .edge)
-        precondition(migrated.launcher == .automatic && !migrated.scrollToCycle)
+        precondition(migrated.launcher == .automatic && !migrated.scrollToCycle && !migrated.groupPreviews)
+        precondition(migrated.showGroupedAppsSeparately)
+        precondition(!migrated.recentGroupsFirst && !migrated.keyboardGroupWindows)
+        var shortcutGroup = migrated
+        shortcutGroup.recentGroupsFirst = true
+        shortcutGroup.keyboardGroupWindows = true
+        prefs.appDock = shortcutGroup
+        precondition(Preferences(defaults:defaults).appDock == shortcutGroup)
+        shortcutGroup.recentGroupsFirst = false
+        shortcutGroup.keyboardGroupWindows = false
+        precondition(shortcutGroup == migrated)
+        var previews = migrated
+        previews.groupPreviews = true
+        let groupData = try! JSONEncoder().encode(previews)
+        let restored = try! JSONDecoder().decode(AppDockOptions.self,from:groupData)
+        precondition(restored == previews && restored.groupPreviews)
+        previews.groupPreviews = false
+        precondition(previews == migrated)
         precondition(migrated.groups.isEmpty && migrated.indicator == .dots && migrated.zoom == .wave)
         precondition(migrated.gap == 8 && migrated.revealDelay == 110 && migrated.hideDelay == 360)
         precondition(migrated.middleClick == .choose && migrated.surface == .glass && migrated.alignment == .middle)
@@ -201,6 +302,19 @@ import AppKit
         precondition(migrated.numberKeys == .off)
         precondition(DockNumberKeys.codes == [18,19,20,21,23,22,26,28,25])
         precondition(Set(DockNumberKeys.allCases.map(\.carbon)).count == DockNumberKeys.allCases.count)
+        precondition(DockNumberKeys.command.mask == Shortcut.command)
+        precondition(DockNumberKeys.command.carbon == UInt32(cmdKey) && DockNumberKeys.command.label == "⌘")
+        var shortcutBar = migrated
+        for option in [DockNumberKeys.optionCommand,.command,.controlCommand,.command,.off] {
+            shortcutBar.numberKeys = option
+            let data = try! JSONEncoder().encode(shortcutBar)
+            let keys = try! JSONSerialization.jsonObject(with:data) as! [String:Any]
+            precondition((keys["commandNumbers"] as? Bool) == (option == .command ? true:nil))
+            precondition((keys["savedNumbers"] as? String) == ([.off,.command].contains(option) ? nil:option.rawValue))
+            let restored = try! JSONDecoder().decode(AppDockOptions.self,from:data)
+            precondition(restored.numberKeys == option && restored.pinned == migrated.pinned)
+        }
+        precondition(shortcutBar == migrated)
         func checkPinOrder() {
             var bar = AppDockOptions()
             bar.pinned = [a,b,c,d]
@@ -224,7 +338,7 @@ import AppKit
             for edge in Edge.allCases {
                 bar.edge = edge
                 let layout = AppDockLayout(bar,ids:[c,d,"tmp.1","tmp.2"],active:nil,area:CGRect(x:-190,y:83,width:1200,height:940))
-                precondition(layout.numberedApps == [c,d,"tmp.1","tmp.2"])
+                precondition(layout.numberedItems == [.app(c),groupItem,.app(d),.app("tmp.1"),.app("tmp.2")])
                 func slot(_ id:String,moving:AppDockItem,offset:CGFloat) -> AppDockSlot {
                     let box = layout.rect(for:.app(id))!
                     let p = CGPoint(x:box.midX+offset,y:box.midY-offset)
@@ -275,7 +389,59 @@ import AppKit
         precondition(grouped.individualPins == [c] && grouped.pinned == [a,b,c])
         grouped.makeGroup([a,d])
         precondition(grouped.groups.count == 1 && !grouped.pinned.contains(d))
+        do {
+            var bar = grouped
+            bar.add(c,to:group.id)
+            let members = bar.groups[0]
+            var recent = Recency<String>()
+            recent.focus(b)
+            recent.focus(d)
+            recent.focus(c)
+            let shown = members.ordered(by:recent)
+            precondition(shown == [c,b,a] && members.apps == [a,b,c])
+            precondition(members.ordered(by:nil) == [a,b,c])
+            precondition(members.ordered(by:recent,first:a) == [a,c,b])
+            precondition(members.ordered(by:nil,first:b) == [b,a,c])
+            precondition(members.ordered(by:recent,first:d) == shown)
+            bar.moveMember(a,of:group.id,to:0,displayed:[c,b,d])
+            precondition(bar.groups[0].apps == [a,b,c])
+            bar.moveMember(a,of:group.id,to:1,displayed:shown)
+            precondition(bar.groups[0].apps == [c,a,b])
+        }
         precondition(grouped.items(running:[a,b,d],installed:[a,b,c],counts:[a:3,b:0,d:1]) == [c,a,d])
+        do {
+            var bar = grouped
+            bar.showGroupedAppsSeparately = false
+            prefs.appDock = bar
+            bar = Preferences(defaults:defaults).appDock
+            precondition(!bar.showGroupedAppsSeparately && !bar.groupPreviews && bar.hidden.isEmpty)
+            precondition(bar.items(running:[b,a,d],installed:[a,b,c],counts:[a:3,b:0,d:1],attention:[b]) == [c,d])
+            bar.groupPreviews = true
+            bar.windowsOnly = false
+            precondition(bar.items(running:[b,a,d],installed:[c],counts:[:]) == [c,d])
+            let first = AppDockItem.group(group.id)
+            let live = (0..<18).map { "live.\($0)" }
+            let ids = bar.items(running:live+[a,b],installed:[c],counts:[:])
+            precondition(bar.displayOrder(ids,inlineAfter:[.app(c):a]) == [first,.app(c)]+live.map(AppDockItem.app))
+            for edge in Edge.allCases {
+                bar.edge = edge
+                let area = CGRect(x:0,y:0,width:400,height:400)
+                let layout = AppDockLayout(bar,ids:ids,active:a,area:area)
+                let all = layout.cells.map(\.item) + layout.overflow
+                precondition(!layout.overflow.isEmpty && all.contains(first) && all.filter { $0 == first }.count == 1)
+                precondition(!all.contains(.app(a)) && !all.contains(.app(b)))
+                let expected = [first,.app(c)] + live.map(AppDockItem.app)
+                precondition(layout.numberedItems == Array(expected.prefix(layout.numberedItems.count)))
+                precondition(layout.numberedItems.first == first)
+                let wide = AppDockLayout(bar,ids:ids,active:a,area:CGRect(x:0,y:0,width:1400,height:1400))
+                precondition(wide.numberedItems == Array(expected.prefix(9)))
+            }
+            bar.dissolve(group.id)
+            precondition(bar.items(running:[a,b,d],installed:[c],counts:[:]) == [a,b,c,d])
+            var restored = prefs.appDock
+            restored.showGroupedAppsSeparately = true
+            precondition(restored == grouped)
+        }
         grouped.add(d,to:group.id)
         grouped.add(d,to:group.id)
         precondition(grouped.groups[0].apps == [a,b,d] && grouped.pinned == [a,b,c,d])
@@ -347,6 +513,8 @@ import AppKit
         precondition(cycle.next([],current:nil,now:10) == nil)
         precondition(cycle.next(ids,current:ids[0],now:11,direction:-1) == ids[3])
         precondition(cycle.next(ids.reversed(),current:ids[3],now:11.2,direction:1) == ids[0])
+        precondition(cycle.next(ids,current:nil,now:12,presses:3) == ids[2])
+        precondition(cycle.next(ids.reversed(),current:ids[2],now:12.1,presses:3) == ids[1])
         var hover = Options()
         hover.dock.enabled = false
         precondition(hover.allowsDockClick(a) && !hover.allows(.dock,a))
@@ -354,6 +522,7 @@ import AppKit
         hover.excluded[a] = [.dock]
         precondition(!hover.allowsDockClick(a))
 
+        checkFullScreenDisplays()
         let screen = CGRect(x:0,y:0,width:1920,height:1080)
         let bar = CGRect(x:240,y:8,width:1400,height:80)
         let top = AppDockActivity(count:1,focused:CGRect(x:210,y:30,width:1150,height:425))

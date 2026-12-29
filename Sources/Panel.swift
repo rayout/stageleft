@@ -10,6 +10,7 @@ struct Anchor {
     let icon: CGRect
     let display: NSScreen
     var appDock = false
+    var group:(id:UUID,name:String)?
 }
 
 struct Card: Identifiable {
@@ -29,8 +30,11 @@ struct Card: Identifiable {
     var liveFrame: CGImage?
     var loading = false
     var rememberedAt: Date?
+    var appIcon:NSImage?
+    var previewHidden = false
     var previewNote: String {
         guard enabled else { return "" }
+        if previewHidden { return tr("Снимок скрыт","Preview hidden") }
         if image != nil {
             guard let date = rememberedAt else { return "" }
             let time = date.formatted(date:Calendar.current.isDateInToday(date) ? .omitted : .numeric,time:.shortened)
@@ -47,6 +51,7 @@ final class PickerState: ObservableObject {
     @Published var cards: [Card] = []
     @Published var selected: WindowID?
     @Published var hover: WindowID?
+    @Published var thumbnailOnly: WindowID?
     @Published var pinned = Set<WindowID>()
     var act: (WindowID,WindowAction)->Void = { _,_ in }
     // Keep the dwell highlight separate from selection. Changing selection
@@ -108,13 +113,18 @@ final class PickerState: ObservableObject {
     var advance: (Int)->Void = { _ in }
     var position: Int { cards.firstIndex { $0.id == selected } ?? 0 }
 
+    func peekHint(_ item:Card) -> String? {
+        guard thumbnailOnly == item.id,item.image != nil,item.enabled,style != .list,!fileDrag else { return nil }
+        return tr("Только миниатюра","Thumbnail only")
+    }
+
     func announcement(_ item:Card) -> String {
         let n = (cards.firstIndex { $0.id == item.id } ?? 0)+1
         let current = item.current ? tr("Текущее окно","Current window"):""
         let pin = pinned.contains(item.id) ? tr("Закреплено","Pinned"):""
         let order = tr("\(n) из \(cards.count)","\(n) of \(cards.count)")
         let note = style == .list ? "" : item.previewNote
-        return [name,item.title,item.status,note,current,pin,order].filter { !$0.isEmpty }.joined(separator:", ")
+        return [name,item.title,item.status,note,peekHint(item) ?? "",current,pin,order].filter { !$0.isEmpty }.joined(separator:", ")
     }
 }
 
@@ -263,7 +273,7 @@ struct PickerBody: View {
                             .frame(maxWidth:limit.width,maxHeight:limit.height)
                     } else {
                         VStack(spacing:6) {
-                            if let icon = model.icon {
+                            if let icon = item.appIcon ?? model.icon {
                                 Image(nsImage:icon).resizable().frame(width:36,height:36).opacity(item.loading ? 0.4:0.8)
                             } else { Image(systemName:"macwindow").font(.title2) }
                             if !item.previewNote.isEmpty {
@@ -282,6 +292,9 @@ struct PickerBody: View {
                     }
                 }
                 HStack(spacing:6) {
+                    if let icon = item.appIcon {
+                        Image(nsImage:icon).resizable().frame(width:24,height:24).accessibilityHidden(true)
+                    }
                     if item.current {
                         Image(systemName:"checkmark.circle.fill").foregroundStyle(p.tint).accessibilityHidden(true)
                     }
@@ -291,7 +304,12 @@ struct PickerBody: View {
                     VStack(alignment:.leading,spacing:2) {
                         Text(item.title).font(.system(size:12.5,weight:.medium))
                             .lineLimit(1).truncationMode(.middle)
-                        if !item.status.isEmpty {
+                        if let hint = model.peekHint(item) {
+                            HStack(spacing:4) {
+                                Image(systemName:"minus.magnifyingglass")
+                                Text(hint).lineLimit(1).minimumScaleFactor(0.85)
+                            }.font(.system(size:10.5,weight:.medium)).foregroundStyle(p.muted)
+                        } else if !item.status.isEmpty {
                             Text(item.status).font(.system(size:10.5)).foregroundStyle(p.muted).lineLimit(1)
                         }
                     }
@@ -335,13 +353,19 @@ struct PickerBody: View {
             HStack(spacing:8) {
                 if controls {
                     Color.clear.frame(width:CGFloat(item.controlCount*27)-4,height:19)
+                } else if let icon = item.appIcon {
+                    Image(nsImage:icon).resizable().frame(width:21,height:21).accessibilityHidden(true)
+                    if model.pinned.contains(item.id) || item.current {
+                        Image(systemName:model.pinned.contains(item.id) ? "pin.fill":"checkmark.circle.fill")
+                            .foregroundStyle(p.tint).accessibilityHidden(true)
+                    }
                 } else {
                     let pinned = model.pinned.contains(item.id)
                     Image(systemName:pinned ? "pin.fill" : item.current ? "checkmark.circle.fill":"macwindow")
                         .foregroundStyle(pinned || item.current || picked ? p.tint : p.muted)
                         .frame(width:19).accessibilityHidden(true)
                 }
-                if controls && !item.status.isEmpty {
+                if (controls || item.appIcon != nil) && !item.status.isEmpty {
                     VStack(alignment:.leading,spacing:0) {
                         Text(item.title).font(.system(size:12.5,weight:picked ? .semibold : .regular))
                             .lineLimit(1).truncationMode(.middle)
@@ -506,9 +530,19 @@ final class PickerPanel {
         return delta
     }
 
-    private func profile(_ options:Options,for candidates:[Candidate],anchor:Anchor?) -> Profile {
-        var profile = options.profile(anchor == nil ? .keyboard:.dock,
-            for:candidates.first?.app.bundleIdentifier ?? "",count:candidates.count)
+    private func profile(_ options:Options,for candidates:[Candidate],anchor:Anchor?,grouped:Bool) -> Profile {
+        var profile:Profile
+        if grouped {
+            // A titles-only first member must not suppress images for the
+            // rest. Keep the compact scrolling grid for large mixed groups.
+            profile = (anchor == nil ? options.keyboard:options.dock).resolved(for:min(16,candidates.count))
+            if !profile.enabled || !candidates.contains(where:{ options.privacy(for:$0.app.bundleIdentifier ?? "") == .normal }) {
+                profile.style = .list
+            }
+        } else {
+            profile = options.profile(anchor == nil ? .keyboard:.dock,
+                for:candidates.first?.app.bundleIdentifier ?? "",count:candidates.count)
+        }
         // A file must be able to reach each destination without overlapping tiles.
         if model.fileDrag && (profile.style == .fan || profile.style == .stack) { profile.style = .grid }
         return profile
@@ -516,13 +550,14 @@ final class PickerPanel {
 
     // Build the model and start only the first visible requests. No panel or
     // accessibility announcement is published during the Dock hover delay.
-    func prepare(_ candidates:[Candidate], selection:WindowID?, options:Options, anchor:Anchor?) {
+    func prepare(_ candidates:[Candidate], selection:WindowID?, options:Options, anchor:Anchor?,groupName:String? = nil) {
         guard let app = candidates.first?.app,
              let screen = anchor?.display ?? candidates.first(where:\.selected)?.bounds.flatMap(Displays.display(for:)) ?? Displays.pointer else { return }
-        let profile = profile(options,for:candidates,anchor:anchor)
+        let group = groupName ?? anchor?.group?.name
+        let profile = profile(options,for:candidates,anchor:anchor,grouped:group != nil)
         model.options = options
-        model.name = app.localizedName ?? "StageLeft"
-        model.icon = app.icon
+        model.name = group ?? app.localizedName ?? "StageLeft"
+        model.icon = group == nil ? app.icon:NSImage(systemSymbolName:"square.grid.2x2.fill",accessibilityDescription:nil)
         model.profile = profile
         model.edge = anchor?.edge
         let area = PickerLayout.area(in:screen.visibleFrame,icon:anchor?.icon,edge:anchor?.edge)
@@ -530,36 +565,48 @@ final class PickerPanel {
         let images = profile.style != .list && CGPreflightScreenCaptureAccess()
         model.layout = PickerLayout(profile:profile,count:candidates.count,available:area.size,
             edge:anchor?.edge,images:images)
-        populate(candidates,selection:selection)
+        populate(candidates,selection:selection,grouped:group != nil)
     }
 
-    func populate(_ candidates:[Candidate],selection:WindowID?) {
+    func populate(_ candidates:[Candidate],selection:WindowID?,grouped:Bool = false) {
         model.selected = selection
-        let counts = Dictionary(grouping:candidates,by:\.title).mapValues(\.count)
-        var used = [String:Int]()
-        model.cards = candidates.enumerated().map { index,entry in
-            used[entry.title,default:0] += 1
-            let concealed = model.options.privacy(for:entry.app.bundleIdentifier ?? "") == .private
-            let title = concealed ? "\(entry.app.localizedName ?? model.name)  ·  \(index+1)" :
-                counts[entry.title,default:1] > 1 ? "\(entry.title)  ·  \(used[entry.title]!)" : entry.title
-            return Card(id:entry.id,title:title,status:concealed ? "" : entry.status,current:entry.selected,enabled:entry.selectable,
+        struct TitleKey:Hashable { let app:String;let title:String }
+        func key(_ row:Candidate) -> TitleKey {
+            TitleKey(app:grouped ? row.app.bundleIdentifier ?? "":"",title:row.title)
+        }
+        let counts = Dictionary(grouping:candidates,by:key).mapValues(\.count)
+        var used = [TitleKey:Int](),numbers = [String:Int](),icons = [String:NSImage]()
+        model.cards = candidates.map { entry in
+            let label = key(entry)
+            let privacy = model.options.privacy(for:entry.app.bundleIdentifier ?? "")
+            let name = entry.app.localizedName ?? model.name
+            used[label,default:0] += 1
+            numbers[label.app,default:0] += 1
+            if grouped,icons[label.app] == nil { icons[label.app] = entry.app.icon ?? Brand.icon }
+            let title = privacy == .private ? "\(name)  ·  \(numbers[label.app]!)" :
+                counts[label,default:1] > 1 ? "\(entry.title)  ·  \(used[label]!)" : entry.title
+            let status = privacy == .private ? "" : grouped ?
+                [name,entry.status].filter { !$0.isEmpty }.joined(separator:" · "):entry.status
+            return Card(id:entry.id,title:title,status:status,current:entry.selected,enabled:entry.selectable,
                 canClose:entry.closeButton != nil,actions:entry.actions,
-                loading:entry.selectable && model.style != .list)
+                loading:entry.selectable && model.style != .list && privacy == .normal,
+                appIcon:icons[label.app],previewHidden:privacy != .normal)
         }
         thumbnails.begin(candidates,model:model)
     }
 
-    func present(_ candidates:[Candidate], selection:WindowID?, options:Options, anchor:Anchor?) {
+    func present(_ candidates:[Candidate], selection:WindowID?, options:Options, anchor:Anchor?,groupName:String? = nil) {
         guard let screen = anchor?.display ?? candidates.first(where:\.selected)?.bounds.flatMap(Displays.display(for:)) ?? Displays.pointer else { return }
         let area = PickerLayout.area(in:screen.visibleFrame,icon:anchor?.icon,edge:anchor?.edge)
         guard area.width > 90, area.height > 96 else { return }
-        let profile = profile(options,for:candidates,anchor:anchor)
+        let group = groupName ?? anchor?.group?.name
+        let profile = profile(options,for:candidates,anchor:anchor,grouped:group != nil)
         let images = profile.style != .list && CGPreflightScreenCaptureAccess()
         let layout = PickerLayout(profile:profile,count:candidates.count,available:area.size,
             edge:anchor?.edge,images:images)
         if model.cards.isEmpty || model.cards.map(\.id) != candidates.map(\.id) ||
-            model.edge != anchor?.edge || model.layout != layout {
-            prepare(candidates,selection:selection,options:options,anchor:anchor)
+            model.edge != anchor?.edge || model.layout != layout || (group != nil && model.name != group) {
+            prepare(candidates,selection:selection,options:options,anchor:anchor,groupName:group)
         }
         guard !model.cards.isEmpty else { return }
         let size = model.size

@@ -2,12 +2,13 @@ import AppKit
 import Carbon.HIToolbox
 
 enum DockNumberKeys:String,Codable,CaseIterable {
-    case off, controlCommand, optionCommand, controlOptionCommand
+    case off, command, controlCommand, optionCommand, controlOptionCommand
 
     static let codes:[UInt16] = [18,19,20,21,23,22,26,28,25] // physical 1…9
     var mask:UInt64 {
         switch self {
         case .off: return 0
+        case .command: return Shortcut.command
         case .controlCommand: return Shortcut.control | Shortcut.command
         case .optionCommand: return Shortcut.option | Shortcut.command
         case .controlOptionCommand: return Shortcut.control | Shortcut.option | Shortcut.command
@@ -23,6 +24,7 @@ enum DockNumberKeys:String,Codable,CaseIterable {
     var label:String {
         switch self {
         case .off: return tr("Выключено","Off")
+        case .command: return "⌘"
         case .controlCommand: return "⌃⌘"
         case .optionCommand: return "⌥⌘"
         case .controlOptionCommand: return "⌃⌥⌘"
@@ -131,16 +133,20 @@ extension AppDock {
               engine.prefs.appDock.numberKeys != .off else { numberKeys.stop();return }
         let settings = engine.prefs.value
         numberKeys.invoke = { [weak self] index in self?.activateNumber(index) }
-        numberKeys.configure(engine.prefs.appDock.numberKeys,count:layout.numberedApps.count,
+        numberKeys.configure(engine.prefs.appDock.numberKeys,count:layout.numberedItems.count,
                              avoiding:settings.keyboard.enabled ? settings.shortcut:nil)
     }
 
     func activateNumber(_ index:Int) {
-        guard enabled,let engine,!engine.keyboardBusy,!engine.keyboard.recording,!engine.activation.busy,
-              !hosts.contains(where:\.engaged),let first = hosts.first,
-              first.layout.numberedApps.indices.contains(index) else { return }
-        let id = first.layout.numberedApps[index]
-        guard let box = first.layout.rect(for:.app(id)) else { return }
+        guard enabled,let engine,!engine.keyboardBusy,!engine.keyboard.recording,engine.prefs.appDock.numberKeys != .off,
+              !hosts.contains(where:\.engaged),let first = hosts.first else { return }
+        let items = first.layout.numberedItems
+        guard items.indices.contains(index) else { return }
+        if case .group(let key) = items[index] {
+            engine.cycleNumberedGroup(key,slot:index)
+            return
+        }
+        guard case .app(let id) = items[index],!engine.activation.busy,let box = first.layout.rect(for:.app(id)) else { return }
         engine.cancel()
         engine.dock.suppress()
         if let app = running[id],!app.isTerminated {

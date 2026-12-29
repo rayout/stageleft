@@ -23,6 +23,28 @@ struct AppDockOptions: Codable, Equatable {
     // Keep 0.3.0 profiles intact and leave wheel gestures opt-in.
     private var gridButton:AppDockLauncher?
     private var scrollWindows:Bool?
+    private var previewGroups:Bool?
+    var groupPreviews:Bool {
+        get { previewGroups == true }
+        set { previewGroups = newValue ? true:nil }
+    }
+    // Missing in older profiles. Keep separate running icons until the
+    // user chooses to access these apps through the group alone.
+    private var separateGroupIcons:Bool?
+    var showGroupedAppsSeparately:Bool {
+        get { separateGroupIcons != false }
+        set { separateGroupIcons = newValue ? nil:false }
+    }
+    private var recentGroupApps:Bool?
+    var recentGroupsFirst:Bool {
+        get { recentGroupApps == true }
+        set { recentGroupApps = newValue ? true:nil }
+    }
+    private var switchGroupWindows:Bool?
+    var keyboardGroupWindows:Bool {
+        get { switchGroupWindows == true }
+        set { switchGroupWindows = newValue ? true:nil }
+    }
     // Older profiles have no override. The system Dock is only touched
     // while the user has actually enabled the StageLeft Dock.
     private var keepSystemDock:Bool?
@@ -43,9 +65,15 @@ struct AppDockOptions: Codable, Equatable {
     private var savedFolders:[AppDockFolder]?
     var savedOrder:[AppDockItem]?
     private var savedNumbers:DockNumberKeys?
+    // Older builds reject the entire Dock profile on an unknown enum case.
+    // Keep Command-only in a separate optional key so downgrades keep pins.
+    private var commandNumbers:Bool?
     var numberKeys:DockNumberKeys {
-        get { savedNumbers ?? .off }
-        set { savedNumbers = newValue == .off ? nil:newValue }
+        get { commandNumbers == true ? .command:(savedNumbers ?? .off) }
+        set {
+            commandNumbers = newValue == .command ? true:nil
+            savedNumbers = newValue == .off || newValue == .command ? nil:newValue
+        }
     }
     var folders:[AppDockFolder] {
         get { savedFolders ?? [] }
@@ -146,11 +174,13 @@ struct AppDockOptions: Codable, Equatable {
     }
 
     // Positions of ordinary running apps remain stable across focus changes.
-    func items(running:[String],installed:Set<String>,counts:[String:Int]) -> [String] {
-        let active = Set(running), omitted = Set(hidden)
+    func items(running:[String],installed:Set<String>,counts:[String:Int],attention:Set<String> = []) -> [String] {
+        let active = Set(running)
+        var omitted = Set(hidden)
+        if !showGroupedAppsSeparately { omitted.formUnion(groups.flatMap(\.apps)) }
         let favorites = individualPins.filter { active.contains($0) || installed.contains($0) }
         // An unavailable AX list is not proof that the app has zero windows.
-        let live = running.filter { !windowsOnly || counts[$0] != 0 }
+        let live = running.filter { !windowsOnly || counts[$0] != 0 || attention.contains($0) }
         return Self.identifiers(favorites + live).filter { !omitted.contains($0) }
     }
 
@@ -172,17 +202,19 @@ struct AppDockOptions: Codable, Equatable {
 // reorder cannot trap the user alternating between the same two windows.
 struct AppDockCycle {
     private var order = [WindowID]()
-    private var last:WindowID?
+    private(set) var last:WindowID?
     private var time:TimeInterval = 0
 
-    mutating func next(_ ids:[WindowID],current:WindowID?,now:TimeInterval,direction:Int = 1) -> WindowID? {
+    mutating func next(_ ids:[WindowID],current:WindowID?,now:TimeInterval,direction:Int = 1,presses:Int = 1) -> WindowID? {
         guard !ids.isEmpty else { self = AppDockCycle();return nil }
         let fresh = now-time > 3 || current == nil || current != last || Set(ids) != Set(order)
         if fresh { order = ids }
         time = now
         let position = current.flatMap { order.firstIndex(of:$0) }
         let delta = direction < 0 ? -1:1
-        let selected = order[position.map { ($0+order.count+delta)%order.count } ?? 0]
+        let start = position.map { ($0+order.count+delta)%order.count } ?? 0
+        let extra = (max(1,presses)-1)%order.count
+        let selected = order[(start+order.count+delta*extra)%order.count]
         last = selected
         return selected
     }
@@ -290,7 +322,14 @@ struct AppDockLayout {
     let overflow:[AppDockItem]
     let iconSize:CGFloat
     var vertical:Bool { edge != .bottom }
-    var numberedApps:[String] { Array(cells.compactMap { $0.item.identifier }.prefix(9)) }
+    var numberedItems:[AppDockItem] {
+        Array(cells.lazy.map(\.item).filter { item in
+            switch item {
+            case .app,.group: return true
+            case .folder,.launcher,.downloads,.trash,.more: return false
+            }
+        }.prefix(9))
+    }
 
     init(_ options:AppDockOptions,ids:[String],active:String?,area:CGRect,
          launcherName:String = tr("Приложения","Applications"),inlineAfter:[AppDockItem:String] = [:]) {
@@ -314,8 +353,13 @@ struct AppDockLayout {
         var visible = items
         if items.count > capacity {
             visible = Array(items.prefix(max(0,capacity-1)))
-            if let active,ids.contains(active),!visible.contains(.app(active)),!visible.isEmpty {
-                visible[visible.count-1] = .app(active)
+            if let active,!visible.isEmpty {
+                // If the app is represented by its group, surface that group
+                // when space is tight. Never reinsert a suppressed app tile.
+                let target:AppDockItem
+                if !options.showGroupedAppsSeparately,let group = options.group(for:active) { target = .group(group.id) }
+                else { target = .app(active) }
+                if items.contains(target),!visible.contains(target) { visible[visible.count-1] = target }
             }
         }
         let shown = Set(visible)

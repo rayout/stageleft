@@ -79,8 +79,8 @@ final class AppDockHost {
     }
 
     func setVisibility(_ mode:AppDockOptions.Visibility,active:AppDockActivity) {
-        let overlap = active.obscures(layout.frame,on:screen.frame,primaryTop:NSScreen.screens.first?.frame.maxY ?? 0)
-        hides = mode == .edge || (overlap && (mode == .smart || active.fullScreen))
+        hides = active.hides(mode,bar:layout.frame,display:screen.frame,
+                             primaryTop:NSScreen.screens.first?.frame.maxY ?? 0,fullScreens:dock?.fullScreens ?? [])
         if !hides {
             closeWork?.cancel()
             closeWork = nil
@@ -154,8 +154,8 @@ final class AppDockHost {
                   !self.engaged,NSEvent.pressedMouseButtons == 0,self.dock?.engine?.picker.shown == false,
                   let anchor = self.layout.rect(for:item) else { return }
             var title = tile.icon.name
-            if let id = item.identifier,let dock = self.dock,
-               let index = dock.hosts.first?.layout.numberedApps.firstIndex(of:id),let key = dock.numberKeys.hint(index) {
+            if let dock = self.dock,
+               let index = dock.hosts.first?.layout.numberedItems.firstIndex(of:item),let key = dock.numberKeys.hint(index) {
                 title += "   "+key
             }
             self.showHint(title,at:anchor)
@@ -195,7 +195,9 @@ final class AppDockHost {
 
     func anchor(_ item:AppDockItem) -> Anchor? {
         guard window.isVisible,let box = layout.rect(for:item) else { return nil }
-        return Anchor(edge:layout.edge,icon:box,display:screen,appDock:true)
+        var anchor = Anchor(edge:layout.edge,icon:box,display:screen,appDock:true)
+        if case .group(let key) = item,let name = dock?.groupIcons[key]?.name { anchor.group = (key,name) }
+        return anchor
     }
 
     func stop() {
@@ -221,12 +223,15 @@ final class AppDock {
     let activityQueue = DispatchQueue(label:"local.stageleft.appdock.activity",qos:.utility)
     private let visibilityQueue = DispatchQueue(label:"local.stageleft.appdock.visibility",qos:.userInitiated)
     private var visibilityRead:DispatchWorkItem?
+    fileprivate private(set) var fullScreens = [AppDockFullScreen]()
     private var watches = [pid_t:AppDockWatch]()
     private(set) var running = [String:NSRunningApplication]()
     private var order = [String]()
+    private var groupRecency = Recency<String>()
     var inlineAfter = [AppDockItem:String]()
     let undo = AppDockUndo()
     let numberKeys = AppDockHotKeys()
+    let attention = AppDockAttention()
     private var installed = [String:URL]()
     private(set) var icons = [String:AppDockIcon]()
     private(set) var groupIcons = [UUID:AppDockIcon]()
@@ -239,6 +244,12 @@ final class AppDock {
     func configure(_ switcher:Switcher) {
         engine = switcher
         guard enabled else { stop();return }
+        attention.changed = { [weak self] in
+            guard let self,self.enabled else { return }
+            // A picker or a drag freezes the layout, not the attention mark.
+            for host in self.hosts { host.strip.showAttention(self.attention.since,launcher:self.gridApplication) }
+            self.scheduleLayout()
+        }
         if switcher.usingAppDock() { switcher.cancel() }
         for host in hosts { host.groupPanel.close() }
         resolveLauncher()
@@ -252,6 +263,17 @@ final class AppDock {
         guard enabled,let engine else { return }
         let current = engine.prefs.appDock
         let priorInline = inlineAfter
+        if old.recentGroupsFirst != current.recentGroupsFirst {
+            groupRecency = Recency()
+            recordGroupFocus(current)
+        } else if current.recentGroupsFirst,old.groups != current.groups {
+            // A deliberate drag establishes a new order only for that group.
+            for group in current.groups {
+                guard let before = old.groups.first(where:{ $0.id == group.id }),
+                      before.apps != group.apps,Set(before.apps) == Set(group.apps) else { continue }
+                groupRecency.removeAll { group.apps.contains($0) }
+            }
+        }
         let pins = Set(current.favoriteOrder)
         inlineAfter = inlineAfter.filter { pins.contains($0.key) && !pins.contains(.app($0.value)) }
         if !current.sameShortcuts(as:old) { undo.dismiss() }
@@ -260,7 +282,12 @@ final class AppDock {
         if old.launcher != current.launcher { resolveLauncher() }
         if Set(old.pinned) != Set(current.pinned) { resolvePins(current.pinned) }
         if old.hidden != current.hidden { refresh() }
-        else { layout() }
+        else {
+            if old.visibility != current.visibility || old.allDisplays != current.allDisplays {
+                focusChanged(NSWorkspace.shared.frontmostApplication)
+            }
+            layout()
+        }
         let unpinned = old.pinned.count > current.pinned.count || old.folders.count > current.folders.count
         if unpinned,old.hidden == current.hidden,let host = hosts.first(where:{ $0.layout.keepsOpen(NSEvent.mouseLocation) }) ?? hosts.first {
             undo.offer(on:host) { [weak self] in
@@ -293,9 +320,11 @@ final class AppDock {
     func stop() {
         undo.dismiss()
         numberKeys.stop()
+        attention.stop()
         inlineAfter.removeAll()
         visibilityRead?.cancel()
         visibilityRead = nil
+        fullScreens.removeAll()
         redraw?.cancel()
         redraw = nil
         deferred = false
@@ -305,11 +334,33 @@ final class AppDock {
         watches.removeAll()
         running.removeAll()
         order.removeAll()
+        groupRecency = Recency()
         members.removeAll()
         icons.removeAll()
         groupIcons.removeAll()
         pinnedImages.removeAll()
         installed.removeAll()
+    }
+
+    private func recordGroupFocus(_ options:AppDockOptions) {
+        guard options.recentGroupsFirst,let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+              running[id] != nil,options.group(for:id) != nil else { return }
+        groupRecency.focus(id)
+    }
+
+    func groupOrder(_ group:AppDockGroup,first:String? = nil) -> [String] {
+        group.ordered(by:engine?.prefs.appDock.recentGroupsFirst == true ? groupRecency:nil,first:first)
+    }
+
+    func moveMember(_ id:String,in group:AppDockGroup,to index:Int) {
+        guard let prefs = engine?.prefs else { return }
+        let visible = groupOrder(group)
+        guard visible.indices.contains(index),visible[index] != id,visible.contains(id) else { return }
+        // A drag back to the saved order may leave preferences unchanged.
+        // In that case there is no settings notification to clear recency.
+        groupRecency.removeAll { group.apps.contains($0) }
+        prefs.appDock.moveMember(id,of:group.id,to:index,displayed:visible)
+        layout()
     }
 
     func refresh() {
@@ -326,15 +377,15 @@ final class AppDock {
         running = members.compactMapValues { group in
             group.first(where:\.isActive) ?? group.first
         }
+        recordGroupFocus(config)
         let ids = Set(running.keys)
         inlineAfter = inlineAfter.filter { ids.contains($0.value) }
         order.removeAll { !ids.contains($0) }
         let existing = Set(order)
         order += AppDockOptions.identifiers(apps.compactMap(\.bundleIdentifier)).filter { !existing.contains($0) }
-        let eligible = apps.filter {
-            guard let id = $0.bundleIdentifier else { return false }
-            return engine.prefs.value.allowsDockClick(id) && Access.allowed(id)
-        }
+        let allowed = apps.filter { $0.bundleIdentifier.map(engine.prefs.value.allowsDockClick) == true }
+        attention.track(allowed)
+        let eligible = allowed.filter { $0.bundleIdentifier.map(Access.allowed) == true }
         let pids = Set(eligible.map(\.processIdentifier))
         for (pid,watch) in watches where !pids.contains(pid) || watch.owner.isTerminated {
             watch.stop()
@@ -363,6 +414,7 @@ final class AppDock {
         }
         if let app = engine.currentAppDockOwner,let id = app.bundleIdentifier,
            running[id] != app || old[id] != app { engine.cancel() }
+        focusChanged(NSWorkspace.shared.frontmostApplication)
         layout()
     }
 
@@ -383,19 +435,34 @@ final class AppDock {
     func focusChanged(_ app:NSRunningApplication?) {
         visibilityRead?.cancel()
         visibilityRead = nil
-        guard enabled,let app,let engine,engine.prefs.appDock.visibility != .edge,
-              let watch = watches[app.processIdentifier],watch.owner == app,
-              let id = app.bundleIdentifier,engine.prefs.value.allowsDockClick(id) else { return }
+        guard enabled,let config = engine?.prefs.appDock,config.visibility != .edge else {
+            fullScreens.removeAll()
+            return
+        }
+        let screens = NSScreen.screens
+        let displays:[AppDockFullScreen.Display] = screens.count < 2 ? [] :
+            screens.prefix(config.allDisplays ? Int.max:1).map { ($0.frame,Displays.flip($0.visibleFrame)) }
+        fullScreens.removeAll { item in
+            watches[item.pid] == nil || !displays.contains(where:{ $0.frame == item.display })
+        }
+        let watch = app.flatMap { watches[$0.processIdentifier] }
+        guard watch != nil || (!displays.isEmpty && !watches.isEmpty) else { return }
+        let owners = displays.isEmpty ? [:]:watches.mapValues(\.owner)
+        let previous = fullScreens
         weak var request:DispatchWorkItem?
         let work = DispatchWorkItem { [weak self,weak watch] in
-            guard let measurement = AppDockActivity.focus(of:app) else { return }
+            let measurement = watch.flatMap { AppDockActivity.focus(of:$0.owner) }
+            guard request?.isCancelled == false else { return }
+            let full = AppDockFullScreen.read(displays,owners:owners,front:app?.processIdentifier,
+                                              focus:measurement,previous:previous)
             DispatchQueue.main.async {
                 guard let self,let request,self.visibilityRead === request,self.enabled,
-                      let watch,self.watches[app.processIdentifier] === watch,app.isActive,
                       let mode = self.engine?.prefs.appDock.visibility,mode != .edge else { return }
                 self.visibilityRead = nil
-                watch.updateFocus(measurement)
-                for host in self.hosts { host.setVisibility(mode,active:measurement) }
+                self.fullScreens = full
+                if let measurement,let watch,watch.owner.isActive { watch.updateFocus(measurement) }
+                let active = NSWorkspace.shared.frontmostApplication.flatMap { self.watches[$0.processIdentifier]?.activity }
+                for host in self.hosts { host.setVisibility(mode,active:active ?? AppDockActivity()) }
             }
         }
         request = work
@@ -439,7 +506,8 @@ final class AppDock {
         }
         // A system Dock import may contain the launcher as a normal pin.
         // Keep the pin in preferences, but render its button only once.
-        let ids = config.items(running:order,installed:Set(installed.keys),counts:counts).filter { $0 != gridApplication }
+        let ids = config.items(running:order,installed:Set(installed.keys),counts:counts,
+                               attention:Set(attention.since.keys)).filter { $0 != gridApplication }
         var next = [String:AppDockIcon]()
         let activeApp = NSWorkspace.shared.frontmostApplication
         let active = activeApp.flatMap { watches[$0.processIdentifier]?.activity } ?? AppDockActivity()
@@ -456,7 +524,7 @@ final class AppDock {
         icons = next
         var groups = [UUID:AppDockIcon]()
         for group in config.groups {
-            let appItems = group.apps.map { id -> AppDockMember in
+            let appItems = groupOrder(group).map { id -> AppDockMember in
                 let app = running[id]
                 let url = app?.bundleURL ?? installed[id]
                 let name = next[id]?.name ?? app?.localizedName ?? url?.deletingPathExtension().lastPathComponent ?? id
@@ -466,7 +534,15 @@ final class AppDock {
                                      available:url != nil,running:app != nil,active:app?.isActive == true)
             }
             let names = Dictionary(uniqueKeysWithValues:appItems.map { ($0.id,$0.name) })
-            groups[group.id] = AppDockIcon(name:group.title(names:names),image:Brand.icon,pinned:true,members:appItems)
+            var tile = AppDockIcon(name:group.title(names:names),image:Brand.icon,pinned:true,members:appItems)
+            if !config.showGroupedAppsSeparately {
+                let live = appItems.filter(\.running)
+                tile.active = live.contains(where:\.active)
+                tile.running = !live.isEmpty
+                let totals = live.compactMap { counts[$0.id] }
+                if totals.count == live.count { tile.count = totals.reduce(0,+) }
+            }
+            groups[group.id] = tile
         }
         groupIcons = groups
         let screens = NSScreen.screens.prefix(config.allDisplays ? Int.max:1)
@@ -482,7 +558,12 @@ final class AppDock {
             if index >= hosts.count {
                 hosts.append(AppDockHost(screen,dock:self,layout:geometry,style:style,icons:icons,groups:groups))
             } else { hosts[index].update(geometry,on:screen,style:style,icons:icons,groups:groups) }
-            hosts[index].setVisibility(config.visibility,active:active)
+            hosts[index].strip.showAttention(attention.since,launcher:gridApplication)
+            // A layout triggered by the new app can precede its visibility
+            // read. Never flash a hidden panel using that app's stale focus.
+            if visibilityRead == nil || hosts[index].window.isVisible {
+                hosts[index].setVisibility(config.visibility,active:active)
+            }
         }
         // Wait for a usable replacement. Smart hiding, an open group and
         // the example in Settings must never toggle the system Dock.
@@ -511,10 +592,33 @@ final class AppDock {
         hosts.contains { $0.window.isVisible && $0.layout.frame.contains(point) }
     }
 
-    func hit(_ point:CGPoint) -> (NSRunningApplication,Anchor)? {
+    // macOS may leave the app active after its last window closes. Consult
+    // only cached counts here. An event tap must never wait for an AX query.
+    func hasOtherGroupWindow(for id:String) -> Bool {
+        guard enabled,let prefs = engine?.prefs,prefs.appDock.keyboardGroupWindows,
+              let group = prefs.appDock.group(for:id) else { return false }
+        return group.apps.contains { peer in
+            guard peer != id,prefs.value.allows(.keyboard,peer),let apps = members[peer] else { return false }
+            return apps.contains { (watches[$0.processIdentifier]?.activity.count ?? 0) > 0 }
+        }
+    }
+
+    func groupApps(_ key:UUID,for source:Invocation = .dock,startingWith front:NSRunningApplication? = nil) -> [NSRunningApplication] {
+        guard enabled,let prefs = engine?.prefs,
+              source == .keyboard ? prefs.appDock.keyboardGroupWindows:prefs.appDock.groupPreviews,
+              let group = prefs.appDock.groups.first(where:{ $0.id == key }) else { return [] }
+        return groupOrder(group,first:front?.bundleIdentifier).compactMap { id in
+            let candidate = id == front?.bundleIdentifier ? front:running[id]
+            guard prefs.value.allows(source,id),let app = candidate,!app.isTerminated else { return nil }
+            return app
+        }
+    }
+
+    func hit(_ point:CGPoint) -> (DockHoverTarget,Anchor)? {
         for host in hosts where host.window.isVisible && !host.engaged {
-            if let item = host.layout.item(at:point),let id = item.identifier,let owner = running[id],
-               !owner.isTerminated,let anchor = host.anchor(item) { return (owner,anchor) }
+            guard let item = host.layout.item(at:point),let anchor = host.anchor(item) else { continue }
+            if let id = item.identifier,let owner = running[id],!owner.isTerminated { return (.app(owner),anchor) }
+            if let group = anchor.group,engine?.prefs.appDock.groupPreviews == true { return (.group(group.id),anchor) }
         }
         return nil
     }

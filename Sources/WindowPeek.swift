@@ -2,10 +2,17 @@ import AppKit
 import SwiftUI
 
 enum PeekLayout {
+    static let maximumSide:CGFloat = 900
+    static let maximumPixels = Int(maximumSide*2)
+
+    private static func usable(_ width:CGFloat,_ height:CGFloat) -> Bool {
+        max(width,height) >= 360 && min(width,height) >= 110
+    }
+
     // The minimum applies to source pixels, not to the free screen area.
     // A 520 pt gap on a 1x display can show a downsampled 600 px image.
     static func requestedPixels(_ rect:CGRect,scale:CGFloat) -> Int {
-        min(2560,max(600,Int(ceil(max(rect.width,rect.height)*scale))))
+        min(maximumPixels,max(600,Int(ceil(max(rect.width,rect.height)*scale))))
     }
 
     // Fit using source pixels rather than the size of the SwiftUI card.
@@ -15,14 +22,14 @@ enum PeekLayout {
               max(pixels.width,pixels.height) >= 600 else { return nil }
         let fit = min(1,pixels.width/(scale*frame.width),pixels.height/(scale*frame.height))
         let w = floor(frame.width*fit),h = floor(frame.height*fit)
-        guard max(w,h) >= 360,min(w,h) >= 110 else { return nil }
+        guard usable(w,h) else { return nil }
         return CGRect(x:floor(frame.midX-w/2),y:floor(frame.midY-h/2),width:w,height:h)
     }
 
     // All coordinates are AppKit screen points, including on an external
     // display above or to the left of the primary screen. Leave the picker
     // and its hit targets completely unobstructed.
-    static func image(in screen:CGRect,avoiding picker:CGRect,size:CGSize,saved:Bool) -> CGRect? {
+    static func image(in screen:CGRect,avoiding picker:CGRect,size:CGSize) -> CGRect? {
         guard screen.width > 100, screen.height > 100, size.width > 0, size.height > 0 else { return nil }
         let box = screen.insetBy(dx:24,dy:24)
         let gap:CGFloat = 18
@@ -33,15 +40,26 @@ enum PeekLayout {
             CGRect(x:box.minX,y:box.minY,width:max(0,picker.minX-box.minX-gap),height:box.height)
         ]
         let caption:CGFloat = 42
-        let limit:CGFloat = saved ? 760:1440
         var best:CGRect?
+        var distance = CGFloat.infinity
         for room in rooms {
             let area = room.intersection(box)
             guard !area.isNull,area.width >= 120,area.height > caption else { continue }
-            let scale = min(area.width/size.width,(area.height-caption)/size.height,limit/max(size.width,size.height))
-            let w = floor(size.width*scale), h = floor(size.height*scale)
-            guard w >= 80,h >= 65,max(w,h) >= 240,w*h > (best?.width ?? 0)*(best?.height ?? 0) else { continue }
-            best = CGRect(x:floor(area.midX-w/2),y:floor(area.midY+(caption-h)/2),width:w,height:h)
+            let scale = min(area.width/size.width,(area.height-caption)/size.height,maximumSide/max(size.width,size.height))
+            let w = floor((size.width*scale).nextUp), h = floor((size.height*scale).nextUp)
+            guard usable(w,h) else { continue }
+            // Among equal fits, keep the image as close to screen center as
+            // possible. The caption sits below the image in AppKit coordinates.
+            let x = min(max(floor(screen.midX-w/2),area.minX),area.maxX-w)
+            let y = min(max(floor(screen.midY-h/2),area.minY+caption),area.maxY-h)
+            let frame = CGRect(x:x,y:y,width:w,height:h)
+            let offset = hypot(frame.midX-screen.midX,frame.midY-screen.midY)
+            if let best {
+                let previous = best.width*best.height
+                if w*h < previous || (w*h == previous && offset >= distance) { continue }
+            }
+            best = frame
+            distance = offset
         }
         return best
     }
@@ -113,7 +131,8 @@ enum PeekInput {
 // pointer nor keyboard dwell changes the focus of another app's windows.
 final class WindowPeek {
     private var request:Task<Void,Never>?
-    private var fallback:Task<Void,Never>?
+    private var notice:Task<Void,Never>?
+    private weak var state:PickerState?
     private var waiting:(id:WindowID,deadline:ContinuousClock.Instant)?
     private var preparing:(revision:UInt64,date:Date?)?
     private var input = PeekInput.pointer
@@ -137,8 +156,9 @@ final class WindowPeek {
     private func clearFrame() {
         request?.cancel()
         request = nil
-        fallback?.cancel()
-        fallback = nil
+        notice?.cancel()
+        notice = nil
+        if let state,state.thumbnailOnly != nil { state.thumbnailOnly = nil }
         waiting = nil
         preparing = nil
         overlay?.orderOut(nil)
@@ -185,6 +205,7 @@ final class WindowPeek {
     }
 
     private func start(_ id:WindowID,in picker:PickerPanel) {
+        state = picker.model
         let start = ContinuousClock.now
         request = Task { @MainActor [weak self,weak picker] in
             // Prepare one detailed still while the last part of the dwell
@@ -196,45 +217,68 @@ final class WindowPeek {
         }
     }
 
-    // Both live and remembered frames must pass the same pixel-density gate.
     func imageReady(_ id:WindowID,in picker:PickerPanel) {
         guard let (pending,deadline) = waiting,pending == id,let card = card(id,in:picker),
               !card.loading || card.rememberedAt != nil,let image = card.image,
-              let screen = picker.panel.screen,
-              let rect = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,
-                                          size:image.size,saved:card.rememberedAt != nil) else { return }
+              let screen = picker.panel.screen else { return }
         let revision = picker.thumbnails.revision
-        // Keep only the timestamp while awaiting the worker. A cancelled
-        // request must not retain an old card and its image after a privacy change.
         let rememberedAt = card.rememberedAt
-        if let preparing, preparing.revision == revision && preparing.date == rememberedAt { return }
+        if let preparing,preparing.revision == revision && preparing.date == rememberedAt { return }
         if preparing != nil { invalidate(id) }
         preparing = (revision,rememberedAt)
         let scale = screen.backingScaleFactor
-        let pixels = PeekLayout.requestedPixels(rect,scale:scale)
-        // Take the first sufficiently sharp frame and keep its geometry
-        // stable. A slow new still must not hold up an existing Retina card.
-        @MainActor func present(_ detail:CGImage,in picker:PickerPanel,using peek:WindowPeek) -> Bool {
-            guard !Task.isCancelled,!peek.shown,picker.panel.screen == screen,picker.thumbnails.revision == revision,
-                  let latest = peek.card(id,in:picker),latest.image != nil,latest.rememberedAt == rememberedAt else { return false }
-            let size = CGSize(width:detail.width,height:detail.height)
-            guard let box = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,size:size,saved:rememberedAt != nil),
-                  let frame = PeekLayout.sharpFrame(box,pixels:size,scale:scale) else { return false }
-            peek.show(latest,image:NSImage(cgImage:detail,size:.zero),rect:frame,picker:picker,screen:screen)
-            return true
-        }
+        let goal = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,size:image.size)
+        let pixels = goal.map { PeekLayout.requestedPixels($0,scale:scale) }
+        // Never race a small card against a larger capture. A validated live
+        // frame can replace the request only if it already fills the target.
+        let reuse = rememberedAt == nil && card.liveFrame.map { frame in
+            guard let goal else { return false }
+            let size = CGSize(width:frame.width,height:frame.height)
+            return PeekLayout.sharpFrame(goal,pixels:size,scale:scale)?.size == goal.size
+        } == true
+
         request = Task { @MainActor [weak self,weak picker] in
-            guard !Task.isCancelled,let picker,
-                  let detail = await picker.thumbnails.detail(for:id,pixels:pixels,rememberedAt:rememberedAt) else { return }
+            guard !Task.isCancelled,let picker else { return }
+            var detail:CGImage?
+            if let pixels {
+                if reuse { detail = await picker.thumbnails.existingFrame(for:id) }
+                if detail == nil,!Task.isCancelled {
+                    detail = await picker.thumbnails.detail(for:id,pixels:pixels,rememberedAt:rememberedAt)
+                }
+                // A window on another Space can have a usable card but no
+                // current surface. Never use an unverified or stale bitmap.
+                if detail == nil,!reuse,rememberedAt == nil,!Task.isCancelled {
+                    detail = await picker.thumbnails.existingFrame(for:id)
+                }
+            }
             try? await Task.sleep(until:deadline,clock:.continuous)
-            if let self,present(detail,in:picker,using:self) { self.fallback?.cancel() }
+            guard !Task.isCancelled,let self,!self.shown,picker.panel.screen == screen,
+                  picker.thumbnails.revision == revision,let latest = self.card(id,in:picker),
+                  latest.image != nil,latest.rememberedAt == rememberedAt else { return }
+            self.notice?.cancel()
+            if let detail {
+                let size = CGSize(width:detail.width,height:detail.height)
+                if let box = PeekLayout.image(in:screen.visibleFrame,avoiding:picker.panel.frame,size:size),
+                   let frame = PeekLayout.sharpFrame(box,pixels:size,scale:scale) {
+                    if picker.model.thumbnailOnly != nil { picker.model.thumbnailOnly = nil }
+                    self.show(latest,image:NSImage(cgImage:detail,size:.zero),rect:frame,picker:picker,screen:screen)
+                    return
+                }
+            }
+            // A better frame may arrive while the pointer is stationary.
+            // Keep the original deadline, but allow that frame to retry.
+            self.preparing = nil
+            if picker.model.thumbnailOnly != id { picker.model.thumbnailOnly = id }
         }
-        guard rememberedAt == nil else { return }
-        fallback = Task { @MainActor [weak self,weak picker] in
-            try? await Task.sleep(until:deadline.advanced(by:.milliseconds(32)),clock:.continuous)
+        // A system read can stall. Acknowledge the hover without cancelling
+        // the higher-resolution image or dimming the screen in the meantime.
+        notice?.cancel()
+        notice = Task { @MainActor [weak self,weak picker] in
+            try? await Task.sleep(until:deadline.advanced(by:.milliseconds(600)),clock:.continuous)
             guard !Task.isCancelled,let self,!self.shown,let picker,picker.thumbnails.revision == revision,
-                  let detail = await picker.thumbnails.existingFrame(for:id) else { return }
-            if present(detail,in:picker,using:self) { self.request?.cancel() }
+                  let latest = self.card(id,in:picker),latest.image != nil,latest.rememberedAt == rememberedAt,
+                  picker.model.thumbnailOnly != id else { return }
+            picker.model.thumbnailOnly = id
         }
     }
 

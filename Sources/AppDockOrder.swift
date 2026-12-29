@@ -54,11 +54,14 @@ extension AppDockOptions {
         folders.removeAll { $0.id == key }
         saveOrder(favoriteOrder)
     }
-    mutating func moveMember(_ id:String,of key:UUID,to index:Int) {
-        guard let i = groups.firstIndex(where:{ $0.id == key }),
-              let old = groups[i].apps.firstIndex(of:id),groups[i].apps.indices.contains(index) else { return }
-        groups[i].apps.remove(at:old)
-        groups[i].apps.insert(id,at:index)
+    mutating func moveMember(_ id:String,of key:UUID,to index:Int,displayed:[String]? = nil) {
+        guard let i = groups.firstIndex(where:{ $0.id == key }) else { return }
+        var apps = displayed ?? groups[i].apps
+        guard apps.count == groups[i].apps.count,Set(apps) == Set(groups[i].apps),
+              let old = apps.firstIndex(of:id),apps.indices.contains(index),old != index else { return }
+        apps.remove(at:old)
+        apps.insert(id,at:index)
+        groups[i].apps = apps
     }
 
     // A Finder shortcut dropped between two temporary icons stays there

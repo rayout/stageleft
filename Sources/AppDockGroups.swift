@@ -1,7 +1,7 @@
 import AppKit
 
-// Preserve the flat pin order. A group changes only how shortcuts are
-// displayed. Running apps still have their own tile for previews and drags.
+// The flat pin order survives grouping and changing the visibility of
+// separate running icons. A group only changes how shortcuts are displayed.
 struct AppDockGroup:Codable,Equatable,Identifiable {
     var id = UUID()
     var name = ""
@@ -16,6 +16,14 @@ struct AppDockGroup:Codable,Equatable,Identifiable {
         if !name.isEmpty { return name }
         let first = apps.prefix(2).compactMap { names[$0] }
         return first.isEmpty ? tr("Группа","Group"):first.joined(separator:" + ")
+    }
+
+    // Keep the saved order as a stable fallback for apps not used yet.
+    // The window shortcut always starts with the foreground app.
+    func ordered(by recent:Recency<String>?,first:String? = nil) -> [String] {
+        if let recent { return recent.sorted(apps,active:first) }
+        guard let first,apps.contains(first) else { return apps }
+        return [first]+apps.filter { $0 != first }
     }
 }
 

@@ -80,8 +80,8 @@ extension SettingsView {
                     }
                 }
             }
-            Text(tr("Группа объединяет значки для запуска. У приложений с открытыми окнами есть отдельный значок для превью. При разгруппировке все приложения остаются закреплены.",
-                    "Groups collect launch shortcuts. Open windows get a separate app icon for previews. Ungrouping keeps every app pinned."))
+            Text(tr("Во вкладке «Действия» можно настроить превью группы и отдельные значки приложений. После разгруппировки приложения остаются закреплены.",
+                    "Choose group previews and separate app icons in Actions. Ungrouping keeps every app pinned."))
                 .font(.system(size:12)).foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
         }
         if !bar.hidden.isEmpty {
