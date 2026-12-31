@@ -2,6 +2,53 @@ import AppKit
 import Carbon.HIToolbox
 
 @main struct AppDockTests {
+    private static func checkWindowFit() {
+        var options = AppDockOptions()
+        precondition(options.fitOnZoom && !options.reservesSpace)
+        options.enabled = true
+        precondition(!options.reservesSpace)
+        options.visibility = .edge
+        precondition(!options.reservesSpace)
+        options.visibility = .always
+        precondition(options.reservesSpace)
+        options.fitOnZoom = false
+        let saved = try! JSONEncoder().encode(options)
+        let reloaded = try! JSONDecoder().decode(AppDockOptions.self,from:saved)
+        precondition(!reloaded.reservesSpace && !reloaded.fitOnZoom)
+
+        let main = CGRect(x:0,y:0,width:2560,height:1440)
+        let visible = CGRect(x:0,y:30,width:2560,height:1410)
+        let bar = CGRect(x:8,y:278,width:76,height:915)
+        let area = AppDockFitArea(display:main,visible:visible,dock:bar,edge:.left)
+        let strip = CGRect(x:2308.76,y:312,width:235.23,height:845)
+        let prior = CGRect(x:540,y:290,width:1040,height:740)
+        let adjusted = CGRect(x:88,y:30,width:2216,height:1410)
+        precondition(area.available(strip:strip) == adjusted)
+        precondition(area.available(strip:nil) == CGRect(x:88,y:30,width:2472,height:1410))
+        precondition(area.available(strip:.zero) == area.available(strip:nil))
+        precondition(area.available(strip:strip.offsetBy(dx:2560,dy:0)) == area.available(strip:nil))
+        precondition(area.available(strip:strip.offsetBy(dx:-1000,dy:0)) == area.available(strip:nil))
+        precondition(area.available(strip:CGRect(x:12,y:150,width:180,height:540)).minX == 196)
+        precondition(area.destination(from:prior,native:visible,strip:strip) == adjusted)
+        precondition(area.destination(from:adjusted,native:visible,strip:strip,restore:prior) == prior)
+        precondition(area.destination(from:adjusted,native:prior,strip:strip,restore:prior) == nil)
+        precondition(area.destination(from:prior,native:prior,strip:strip) == nil)
+        precondition(area.destination(from:prior,native:main,strip:strip) == nil)
+        precondition(area.destination(from:prior,native:visible.insetBy(dx:400,dy:0),strip:strip) == nil)
+        precondition(area.destination(from:prior,native:adjusted,strip:strip) == nil)
+        precondition(area.destination(from:prior,native:visible.offsetBy(dx:2560,dy:0),strip:nil) == nil)
+        precondition(AppDockFitArea.titleContains(CGPoint(x:700,y:310),in:prior))
+        precondition(!AppDockFitArea.titleContains(CGPoint(x:555,y:310),in:prior))
+        precondition(!AppDockFitArea.titleContains(CGPoint(x:700,y:400),in:prior))
+        let right = AppDockFitArea(display:main,visible:visible,dock:bar.offsetBy(dx:2468,dy:0),edge:.right)
+        precondition(right.available(strip:nil).maxX == 2472)
+        precondition(right.available(strip:strip).maxX == adjusted.maxX)
+        let secondary = CGRect(x:-1600,y:260,width:1600,height:950)
+        let lower = AppDockFitArea(display:secondary,visible:CGRect(x:-1600,y:290,width:1600,height:920),
+            dock:CGRect(x:-1450,y:1130,width:850,height:72),edge:.bottom)
+        precondition(lower.available(strip:strip) == CGRect(x:-1600,y:290,width:1600,height:836))
+    }
+
     private static func checkFullScreenDisplays() {
         let primary = CGRect(x:0,y:0,width:1920,height:1080)
         let lower = CGRect(x:-160,y:-900,width:1440,height:900)
@@ -16,13 +63,28 @@ import Carbon.HIToolbox
         let second = row(10,12,displays[1].area)
         let hidden = [row(10,11,usable,shown:false),row(10,11,usable,layer:25),row(10,11,usable,alpha:0),
                       row(10,11,CGRect(x:18,y:90,width:180,height:124))]
-        precondition(AppDockFullScreen.visible(displays,rows:hidden) { _,_ in fatalError() }.isEmpty)
-        let full = AppDockFullScreen.visible(displays,rows:[first,second]) { candidate,rect in
+        let desktop = AppDockFullScreen.scan(displays,rows:hidden).surfaces
+        precondition(desktop.isEmpty)
+        precondition(AppDockFullScreen.uncovered(displays,surfaces:desktop,mode:.always) == [primary,lower])
+        precondition(AppDockFullScreen.uncovered(displays,surfaces:nil,mode:.always).isEmpty)
+        precondition(AppDockFullScreen.uncovered(displays,surfaces:desktop,mode:.smart).isEmpty)
+        precondition(AppDockFullScreen.uncovered(displays,surfaces:desktop,mode:.edge).isEmpty)
+        let candidate = AppDockFullScreen.scan(displays,rows:[first]).surfaces
+        precondition(AppDockFullScreen.uncovered(displays,surfaces:candidate,mode:.always) == [lower])
+        let full = AppDockFullScreen.visible(AppDockFullScreen.scan(displays,rows:[first,second]).surfaces) { candidate,rect in
             // Same app on both displays, but only the first is in full screen.
             candidate.pid == 10 && WindowImageRef.sameFrame(usable,rect)
         }
         precondition(full == [AppDockFullScreen(display:primary,pid:10,window:11)])
-        let both = AppDockFullScreen.visible(displays,rows:[second,first,first]) { _,_ in true }
+        let nextFrame = CGRect(x:300,y:100,width:800,height:640)
+        let departure = AppDockFullScreen.scan(displays,rows:[first],front:10)
+        precondition(departure.returningDisplay(to:nextFrame,departing:[primary],switching:false) == primary)
+        precondition(departure.returningDisplay(to:nextFrame,departing:[],switching:true) == nil)
+        precondition(departure.returningDisplay(to:displays[1].area,departing:[primary],switching:true) == nil)
+        let overlay = AppDockFullScreen.scan(displays,rows:[first,row(10,13,nextFrame)],front:10)
+        precondition(overlay.returningDisplay(to:nextFrame,departing:[primary],switching:false) == nil)
+        precondition(overlay.returningDisplay(to:nextFrame,departing:[primary],switching:true) == primary)
+        let both = AppDockFullScreen.visible(AppDockFullScreen.scan(displays,rows:[second,first,first]).surfaces) { _,_ in true }
         precondition(both.map(\.display) == [lower,primary])
         let chat = AppDockActivity(focused:CGRect(x:150,y:1250,width:640,height:380))
         let bar = CGRect(x:8,y:200,width:76,height:600)
@@ -34,6 +96,9 @@ import Carbon.HIToolbox
             precondition(!chat.hides(mode,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
         }
         let maximized = AppDockActivity(focused:usable)
+        let stale = AppDockActivity(focused:usable,fullScreen:true)
+        precondition(!stale.hides(.always,bar:bar,display:primary,primaryTop:1080,fullScreens:[],uncovered:true))
+        precondition(stale.hides(.smart,bar:bar,display:primary,primaryTop:1080,fullScreens:[],uncovered:true))
         precondition(!maximized.hides(.always,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
         precondition(maximized.hides(.smart,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
         precondition(chat.hides(.edge,bar:bar,display:primary,primaryTop:1080,fullScreens:[]))
@@ -280,6 +345,7 @@ import Carbon.HIToolbox
         precondition(migrated.launcher == .automatic && !migrated.scrollToCycle && !migrated.groupPreviews)
         precondition(migrated.showGroupedAppsSeparately)
         precondition(!migrated.recentGroupsFirst && !migrated.keyboardGroupWindows)
+        precondition(migrated.fitOnZoom)
         var shortcutGroup = migrated
         shortcutGroup.recentGroupsFirst = true
         shortcutGroup.keyboardGroupWindows = true
@@ -523,6 +589,7 @@ import Carbon.HIToolbox
         precondition(!hover.allowsDockClick(a))
 
         checkFullScreenDisplays()
+        checkWindowFit()
         let screen = CGRect(x:0,y:0,width:1920,height:1080)
         let bar = CGRect(x:240,y:8,width:1400,height:80)
         let top = AppDockActivity(count:1,focused:CGRect(x:210,y:30,width:1150,height:425))

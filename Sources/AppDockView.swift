@@ -148,7 +148,7 @@ final class AppDockTile:NSControl {
     func update(_ next:AppDockIcon) {
         guard icon.name != next.name || icon.image !== next.image || icon.running != next.running ||
               icon.active != next.active || icon.hidden != next.hidden || icon.count != next.count ||
-              icon.pinned != next.pinned || !next.members.isEmpty else { return }
+              icon.pinned != next.pinned || icon.members != next.members else { return }
         icon = next
         refreshLabel()
         repaint()

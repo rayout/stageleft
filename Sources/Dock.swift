@@ -249,7 +249,7 @@ final class DockWatcher {
                   let target = event.cgEvent?.getIntegerValueField(.eventTargetUnixProcessID),
                   pid_t(truncatingIfNeeded:target) != dockPID else { return }
             keysAtPress = keyCount
-            file.press(at:NSEvent.mouseLocation,change:dragBoard.changeCount)
+            file.press(at:point,change:dragBoard.changeCount)
             // Some drag sessions take over mouse delivery. Arm a short-lived
             // fallback only for a held press, never while the computer is idle.
             let work = DispatchWorkItem { [weak self] in
@@ -259,7 +259,7 @@ final class DockWatcher {
             arm = work
             DispatchQueue.main.asyncAfter(deadline:.now()+0.16,execute:work)
         case .leftMouseUp: endFile()
-        default: motion()
+        default: motion(at:point)
         }
     }
 
@@ -267,8 +267,9 @@ final class DockWatcher {
     // mouseMoved accompanies it. Keep the same dwell, privacy and Esc rules.
     func enteredPanel() {
         guard recovery != nil,NSEvent.pressedMouseButtons == 0 else { return }
-        lastPoint = NSEvent.mouseLocation
-        motion()
+        let point = NSEvent.mouseLocation
+        lastPoint = point
+        motion(at:point)
     }
 
     func spaceChanged() {
@@ -296,7 +297,7 @@ final class DockWatcher {
         guard s.appDock.contains(point) || icon?.appDock == true else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if !release,now-lastMotion > 0.18 { Diagnostics.current?.record(.missedMotion) }
-        motion()
+        motion(at:point)
     }
 
     func cancelFile() { endFile() }
@@ -326,17 +327,21 @@ final class DockWatcher {
         return NSEvent.pressedMouseButtons == 0
     }
 
-    private func motion() {
+    private func motion(at point:CGPoint = NSEvent.mouseLocation) {
         guard let s = switcher, !s.keyboardBusy,s.prefs.value.dock.enabled || s.dockBusy else { return }
         if NSEvent.pressedMouseButtons != 0 && !file.tracking {
-            if s.dockBusy && (!s.picker.shown || !s.picker.panel.frame.contains(NSEvent.mouseLocation)) { s.cancel() }
+            if s.dockBusy && (!s.picker.shown || !s.picker.panel.frame.contains(point)) { s.cancel() }
             suppress()
             return
         }
+        // The panel has already tracked this point for edge reveal. While
+        // replacing the system Dock, ordinary motion elsewhere needs no
+        // screen lookup, hover hit test or timer.
+        if s.replacesSystemDock,icon == nil,!s.dockBusy,!file.tracking,!s.appDock.contains(point) { return }
         lastMotion = ProcessInfo.processInfo.systemUptime
         if timer?.isValid != true {
             tick()
-            guard icon != nil || nearEdge() || file.tracking || s.appDock.contains(NSEvent.mouseLocation) else { return }
+            guard icon != nil || file.tracking || s.appDock.contains(point) || (!s.replacesSystemDock && nearEdge()) else { return }
             let next = Timer(timeInterval:0.045,target:self,selector:#selector(tick),userInfo:nil,repeats:true)
             RunLoop.main.add(next,forMode:.common)
             timer = next

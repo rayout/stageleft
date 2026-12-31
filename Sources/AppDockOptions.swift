@@ -52,6 +52,12 @@ struct AppDockOptions: Codable, Equatable {
         get { keepSystemDock != true }
         set { keepSystemDock = newValue ? nil:true }
     }
+    private var coverDockOnZoom:Bool?
+    var fitOnZoom:Bool {
+        get { coverDockOnZoom != true }
+        set { coverDockOnZoom = newValue ? nil:true }
+    }
+    var reservesSpace:Bool { enabled && visibility == .always && fitOnZoom }
     // Missing keys in a saved profile take the same values as a new install.
     private var surfaceChoice:Surface?
     private var indicatorChoice:Indicator?

@@ -33,7 +33,9 @@ final class Switcher {
     private var eligible = false
     private var suspended = false
     private var locked = false
-    private var focusRevision = 0
+    private var pendingFocus:DispatchWorkItem?
+    private var pendingValidation:DispatchWorkItem?
+    private var validateAgain = false
     private var permissionCheck: Timer?
     private var closeRequest: DispatchWorkItem?
     private var actionRequests = [WindowID:DispatchWorkItem]()
@@ -72,7 +74,7 @@ final class Switcher {
         keyboard.acceptApps = { [weak self] in
             guard let self, self.isRunning, self.picker.model.windowFilter == nil, self.prefs.value.switchesApps,
                   let app = self.front, app.isActive, let bundle = app.bundleIdentifier else { return false }
-            return self.history.accepts(bundle)
+            return self.history.accepts(bundle,count:self.appDock.switcherWindowCount)
         }
         keyboard.send = { [weak self] in self?.receive($0) }
         keyboard.failed = { [weak self] in
@@ -99,7 +101,13 @@ final class Switcher {
             Diagnostics.current?.record(.windowActivationFailed)
             self?.notice(message)
         }
-        activation.finished = { [weak self] in self?.refreshFront() }
+        activation.finished = { [weak self] in
+            guard let self else { return }
+            if let app = self.front,app.isActive,self.observer.pid == app.processIdentifier {
+                self.picker.thumbnails.memory.focus(app)
+                self.record(app)
+            } else { self.refreshFront() }
+        }
         observer.onChange = { [weak self] in self?.focusEvent($0) }
     }
 
@@ -137,6 +145,7 @@ final class Switcher {
         }
         watch(NSWorkspace.didDeactivateApplicationNotification) { me,n in
             if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                me.appDock.windowFit.cancel(for:app)
                 me.picker.thumbnails.memory.deactivate(app.processIdentifier)
                 me.appDock.settleCount(app)
             }
@@ -178,7 +187,7 @@ final class Switcher {
             if me.activation.busy { me.activation.movedToSpace() }
             else { me.cancel() }
             me.dock.spaceChanged()
-            me.refreshFront()
+            me.refreshFront(spaceChanged:true)
         }
         for name in [NSWorkspace.willSleepNotification,NSWorkspace.screensDidSleepNotification,NSWorkspace.sessionDidResignActiveNotification] {
             watch(name) { me,_ in me.suspended = true; me.configure() }
@@ -213,7 +222,7 @@ final class Switcher {
     @objc private func screenChanged() {
         cancel()
         picker.thumbnails.sources.reset()
-        appDock.refresh()
+        appDock.screensChanged()
     }
 
     func stop() {
@@ -259,12 +268,14 @@ final class Switcher {
         picker.thumbnails.sources.reset()
         if isRunning && (keyboard.enabled || dockEnabled) {
             let mask: NSEvent.EventTypeMask = [.leftMouseDown,.rightMouseDown,.otherMouseDown]
-            clickWatch = NSEvent.addGlobalMonitorForEvents(matching:mask) { [weak self] _ in
+            clickWatch = NSEvent.addGlobalMonitorForEvents(matching:mask) { [weak self] event in
                 self?.activation.cancel()
                 self?.dock.suppress()
                 self?.cancel()
+                self?.appDock.titleClick(event)
             }
             localWatch = NSEvent.addLocalMonitorForEvents(matching:mask) { [weak self] event in
+                self?.appDock.windowFit.cancel()
                 if let self, event.window !== self.picker.panel { self.activation.cancel(); self.cancel() }
                 return event
             }
@@ -275,44 +286,61 @@ final class Switcher {
         refreshFront()
     }
 
-    private func refreshFront() {
-        eligible = false
-        focusRevision &+= 1
+    private func refreshFront(spaceChanged:Bool = false) {
+        keyboard.recoverTimeout()
+        cancelFocusRead()
         let app = NSWorkspace.shared.frontmostApplication
+        let unchanged = front == app
+        if !unchanged { eligible = false }
         front = app
-        appDock.refresh()
+        if spaceChanged && unchanged { appDock.spaceChanged(app) }
+        else { appDock.refresh() }
         refreshHistory()
         picker.thumbnails.memory.focus(isRunning ? app : nil)
         guard isRunning, let app, app.processIdentifier != getpid(), let bundle = app.bundleIdentifier,
-            app.activationPolicy == .regular, Access.allowed(bundle) else { observer.stop();return }
+            app.activationPolicy == .regular, Access.allowed(bundle) else { eligible = false;observer.stop();return }
         if (prefs.value.allows(.keyboard,bundle) && keyboard.enabled) ||
            (appDock.enabled && prefs.value.allowsDockClick(bundle)) ||
            (!replacesSystemDock && prefs.value.allows(.dock,bundle) && Access.allowed("com.apple.dock")) {
             if observer.pid != app.processIdentifier {
                 observer.attach(app)
             }
-            record(app, rescan:true)
-        } else { observer.stop() }
+            record(app,rescan:!unchanged || spaceChanged)
+        } else { eligible = false;observer.stop() }
     }
 
-    private func record(_ app:NSRunningApplication, rescan:Bool) {
-        let revision = focusRevision
-        catalog.queue.async { [weak self] in
-            guard let self else { return }
-            let hasTarget = self.catalog.record(app,rescan:rescan)
+    private func cancelFocusRead() {
+        pendingFocus?.cancel()
+        pendingFocus = nil
+    }
+
+    // At most one background read can compete with a shortcut. Keep the
+    // last result for the same owner until its replacement is available.
+    private func record(_ app:NSRunningApplication,rescan:Bool = false) {
+        cancelFocusRead()
+        weak var job:DispatchWorkItem?
+        let task = DispatchWorkItem { [weak self] in
+            guard let self,let job,!job.isCancelled else { return }
+            let hasTarget = self.catalog.record(app,rescan:rescan,cancelled:{ job.isCancelled })
+            guard !job.isCancelled else { return }
             DispatchQueue.main.async {
-                guard self.focusRevision == revision, self.front == app, let bundle = app.bundleIdentifier else { return }
+                guard self.pendingFocus === job else { return }
+                self.pendingFocus = nil
+                guard self.front == app,let bundle = app.bundleIdentifier else { return }
                 self.eligible = hasTarget && self.isRunning && self.keyboard.enabled && self.prefs.value.allows(.keyboard,bundle)
             }
         }
+        job = task
+        pendingFocus = task
+        catalog.queue.async(execute:task)
     }
 
     private func focusEvent(_ notification:String) {
         guard isRunning, let front else { return }
-        if notification == kAXFocusedWindowChangedNotification { appDock.focusChanged(front) }
+        if notification == kAXFocusedWindowChangedNotification { appDock.focusChanged(front,windowChanged:true) }
         if notification == kAXFocusedWindowChangedNotification || notification == kAXWindowCreatedNotification ||
            notification == kAXWindowDeminiaturizedNotification { picker.thumbnails.memory.focus(front) }
-        record(front,rescan:notification != kAXFocusedWindowChangedNotification)
+        if notification != kAXUIElementDestroyedNotification || pendingFocus == nil { record(front) }
         if notification == kAXUIElementDestroyedNotification && source != nil {
             checkOpenWindows()
         }
@@ -329,6 +357,9 @@ final class Switcher {
         if !keepingFilter { keyboard.resetSelection() }
         pendingScan?.cancel()
         pendingScan = nil
+        pendingValidation?.cancel()
+        pendingValidation = nil
+        validateAgain = false
         applications = nil
         session?.cancel()
         session = nil
@@ -364,18 +395,24 @@ final class Switcher {
         case .step(let delta):
             if applications != nil { cancel(keepingFilter:true) }
             if source != .keyboard {
-                if activation.busy {
-                    guard let next = activation.returnAction() else { return }
+                guard let front else { return }
+                if source == .dock { cancel(keepingFilter:true) }
+                if activation.busy,!activation.reachedLocalWindow(in:front),let next = activation.returnAction() {
                     returnAction = next
                     sessionOwner = front
                     source = .keyboard
+                    steps = [delta]
+                    let token = version
+                    DispatchQueue.main.asyncAfter(deadline:.now()+prefs.value.keyboard.delay/1000) { [weak self] in
+                        guard let self,token == self.version,self.returnAction != nil else { return }
+                        self.expandReturn()
+                    }
                     return
                 }
-                guard let front else { return }
-                if source == .dock { cancel(keepingFilter:true) }
+                if activation.busy { activation.cancel() }
                 begin(front,anchor:nil,step:delta)
             } else if returnAction != nil {
-                return
+                expandReturn(additionalStep:delta)
             } else if released && session == nil {
                 // Both taps arrived before AX returned the first snapshot. The
                 // requested round trip ends at the original window.
@@ -400,10 +437,22 @@ final class Switcher {
         case .arrow(let key):
             guard source == .keyboard else { return }
             if applications != nil { navigateApplications(command);return }
+            if returnAction != nil { expandReturn(); if source != .keyboard { return } }
             reveal = true
             if session != nil { showIfNeeded(); navigate(key) }
             else { arrows.append(key);showIfNeeded() }
         }
+    }
+
+    // A quick tap during a transition means "go back". A hold or another
+    // step is a normal picker gesture, including the first step of the hold.
+    private func expandReturn(additionalStep:Int? = nil) {
+        guard let app = front,app.isActive,app == sessionOwner,let first = steps.first else { cancel();return }
+        cancel(keepingFilter:true)
+        activation.cancel()
+        begin(app,anchor:nil,step:first)
+        if let additionalStep { steps.append(additionalStep) }
+        reveal = true
     }
 
     func clickAppDock(_ app:NSRunningApplication,at anchor:Anchor,gesture:AppDockGesture) {
@@ -643,6 +692,7 @@ final class Switcher {
     // rail. Cancel before queuing the next one and between slow AX calls.
     private func scan(_ app:NSRunningApplication,style:Presentation,delay:Double = 0,deliverAfter:DispatchTime? = nil,
                       reply:@escaping (Switcher,Snapshot,Bool)->Void) {
+        if eligible { cancelFocusRead() }
         pendingScan?.cancel()
         let token = version
         weak var job:DispatchWorkItem?
@@ -936,19 +986,32 @@ final class Switcher {
     }
 
     private func checkOpenWindows() {
+        guard !entries.isEmpty else { return }
+        // A slow validation must still finish when notifications keep arriving.
+        if pendingValidation != nil { validateAgain = true;return }
         let snapshot = entries
         let token = version
         let appRevision = applications?.revision
-        catalog.queue.async { [weak self] in
+        weak var job:DispatchWorkItem?
+        let task = DispatchWorkItem { [weak self] in
+            guard let job,!job.isCancelled else { return }
             let closed = snapshot.filter { entry in
+                guard !job.isCancelled else { return false }
                 if entry.app.isTerminated || entry.handle?.isValid == false { return true }
                 guard entry.window == nil, entry.selectable, let menu = entry.menu else { return false }
                 let app = Access.element(entry.id.pid)
                 return WindowMenu.unique(entry.rawTitle,in:app)?.matches(menu) != true
             }.map(\.id)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.version == token, self.applications?.revision == appRevision,
-                      !closed.isEmpty else { return }
+                guard let self,self.pendingValidation === job else { return }
+                self.pendingValidation = nil
+                defer {
+                    if self.validateAgain {
+                        self.validateAgain = false
+                        self.checkOpenWindows()
+                    }
+                }
+                guard self.version == token,self.applications?.revision == appRevision,!closed.isEmpty else { return }
                 for id in closed {
                     self.session?.remove(id)
                     self.applications?.remove(id)
@@ -963,6 +1026,9 @@ final class Switcher {
                 self.picker.model.selected = self.applications?.windows?.chosen ?? self.session?.chosen
             }
         }
+        job = task
+        pendingValidation = task
+        catalog.queue.async(execute:task)
     }
 }
 
@@ -970,6 +1036,7 @@ extension Switcher {
     private func refreshHistory() {
         let empty = history.apps.isEmpty
         history.refresh(active:front,options:prefs.value,enabled:isRunning && keyboard.switchesApps)
+        appDock.trackWindows(history.windowCandidates,for:.keyboard)
         guard empty, !history.apps.isEmpty else { return }
         let token = history.seed
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
@@ -980,7 +1047,8 @@ extension Switcher {
 
     private func beginApplications(_ delta:Int) {
         guard isRunning, prefs.value.switchesApps, let front, front.isActive,
-              let id = front.bundleIdentifier, let selection = history.selection(active:id,delta:delta)
+              let id = front.bundleIdentifier,
+              let selection = history.selection(active:id,delta:delta,count:appDock.switcherWindowCount)
         else { cancel(); return }
         cancel(keepingFilter:true)
         activation.cancel()

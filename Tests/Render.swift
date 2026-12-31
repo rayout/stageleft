@@ -240,6 +240,18 @@ struct Render {
             options.theme = theme
             prefs.value = options
             let prefix = theme.rawValue+"-"
+            if args.contains("--app-filter") {
+                options.onboarded = true
+                options.keyboard.enabled = true
+                options.applicationShortcut = .command
+                options.appsWithWindowsOnly = true
+                prefs.value = options
+                prefs.appDock.enabled = true
+                settings.access = .init(control:true,dock:.allowed,full:true,images:true,keyboard:true)
+                settings.page = .keyboard
+                try save(SettingsView(model:settings,prefs:prefs),870,InterfaceLanguage.current == .ru ? 687:672,prefix+"app-filter")
+                continue
+            }
             if args.contains("--group-previews") {
                 options.onboarded = true
                 options.motion = false

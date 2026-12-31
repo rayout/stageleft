@@ -20,6 +20,8 @@ struct PolicyTests {
         let now = Date()
         let log = Diagnostics(file:file,now:now)
         for _ in 0..<4 { log.record(.missedMotion) }
+        log.record(.keyboardTimeout)
+        log.record(.keyboardResumed)
         log.record(.captureMissing)
         log.record(.captureAllowed)
         log.record(.captureMissing)
@@ -28,6 +30,7 @@ struct PolicyTests {
         let attributes = try FileManager.default.attributesOfItem(atPath:file.path)
         precondition(stored == text && attributes[.posixPermissions] as? Int == 0o600)
         precondition(text.components(separatedBy:" missedMotion ").count == 2)
+        precondition(text.contains(" keyboardTimeout ") && text.contains(" keyboardResumed "))
         precondition(text.components(separatedBy:" captureMissing ").count == 3)
         let altered = stored.replacingOccurrences(of:" · ",with:" · /private/DO-NOT-INCLUDE ")
         try altered.write(to:file,atomically:true,encoding:.utf8)

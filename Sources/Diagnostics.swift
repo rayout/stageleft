@@ -10,6 +10,7 @@ final class Diagnostics {
         case accessAllowed, accessLimited, accessMissing, captureAllowed, captureMissing, titlesOnly
         case missedMotion, missedRelease, noAccess, emptyWindows, previewFailed, imageFailed, countCorrected
         case windowActivationFailed, keyboardStopped, dockFailed, folderMissing, shortcutBusy
+        case keyboardTimeout, keyboardResumed
 
         var message:String {
             switch self {
@@ -47,6 +48,8 @@ final class Diagnostics {
             case .imageFailed: return tr("Миниатюра недоступна","Thumbnail unavailable")
             case .windowActivationFailed: return tr("Не удалось вывести окно вперёд","Could not bring window forward")
             case .keyboardStopped: return tr("Система отключила обработку клавиш","Keyboard filter disabled by macOS")
+            case .keyboardTimeout: return tr("macOS приостановила обработку клавиш из-за задержки","Keyboard filter timed out")
+            case .keyboardResumed: return tr("Обработка клавиш восстановлена","Keyboard filter resumed")
             case .dockFailed: return tr("Не удалось применить настройки Dock","Could not apply Dock settings")
             case .folderMissing: return tr("Папка недоступна","Folder unavailable")
             case .shortcutBusy: return tr("Сочетание для запуска занято","Launch shortcut is unavailable")

@@ -9,6 +9,7 @@ struct NativeTest {
     static let identifier = "local.stageleft.fixture"
     static let otherIdentifier = "local.stageleft.groupfixture"
     static let groupTest = CommandLine.arguments.contains("--dock-groups")
+    static let filterTest = CommandLine.arguments.contains("--app-filter")
     static let otherChild = Process()
     static let otherCommands = Pipe()
     static var groupPointer:CGPoint?
@@ -60,6 +61,7 @@ struct NativeTest {
         }
         child.executableURL = try fixture("StageLeftFixture",identifier)
         child.arguments = keyboardClose ? ["--close","--keyboard"] : closeTest ? ["--close"] : []
+        if filterTest { child.arguments = ["--app-filter"] }
         if CommandLine.arguments.contains("--peek") { child.arguments?.append("--peek") }
         child.standardInput = commands
         child.standardOutput = events
@@ -115,6 +117,7 @@ struct NativeTest {
         let first = NSScreen.screens.first!.visibleFrame
         let other = NSScreen.screens.last!.visibleFrame
         for (index,title) in letters.enumerated().reversed() {
+            if filterTest && index != 0 { continue }
             let frame = index == 3 ? other:first
             let wide = CommandLine.arguments.contains("--peek") && index < 2 && frame.width > 1980
             let width:CGFloat = wide ? 940:628
@@ -190,6 +193,7 @@ struct NativeTest {
                     case "disable": target?.standardWindowButton(.closeButton)?.isEnabled = false
                     case "rename": target?.title = words.last ?? ""
                     case "close": target?.close()
+                    case "reopen": target?.orderBack(nil)
                     case "full": target?.toggleFullScreen(nil)
                     case "quit": NSApp.terminate(nil)
                     case "report":
@@ -388,6 +392,25 @@ struct NativeTest {
               let b = before.first(where:{ $0.title == "Birch" && $0.selected }),
               let c = start.first(where:{ $0.title == "Cedar" }), !engine.keyboard.enabled else {
             print("Missing initial MRU pair"); failed = true; return
+        }
+        if CommandLine.arguments.contains("--shortcut-burst") {
+            let ax = Access.element(owner.processIdentifier)
+            for _ in 0..<2000 { engine.observer.notify(kAXUIElementDestroyedNotification,ax) }
+            press(50)
+            for _ in 0..<50 where !picker.shown { await wait(0.01) }
+            check(picker.shown && a.focused && picker.model.selected == b.id,"held shortcut after AX burst")
+            release()
+            for _ in 0..<40 where !b.focused { await wait(0.01) }
+            check(b.focused,"release reaches the selected window")
+            press(50)
+            press(50)
+            for _ in 0..<50 where !picker.shown { await wait(0.01) }
+            check(picker.shown && picker.model.selected != a.id && b.focused,"multiple steps during focus verification")
+            press(53)
+            release()
+            await wait(0.32)
+            check(b.focused && !picker.shown && !engine.activation.busy,"Escape clears pending return")
+            return
         }
         if crossings {
             let count = CommandLine.arguments.contains("--twenty") ? 20:2
@@ -1018,8 +1041,57 @@ struct NativeTest {
 
     // Measure from macOS announcing the destination Space. The system slide
     // animation is outside the Dock's control. Use only our fixture's windows.
+    @MainActor static func testDockZoom(_ owner:NSRunningApplication,engine:Switcher) async {
+        let ax = Access.element(owner.processIdentifier)
+        guard let host = engine.appDock.hosts.first,let window = ax.focused,window.name == "Amber",
+              let initial = window.rect,owner.isActive,let cursor = CGEvent(source:nil)?.location else {
+            print("Zoom fixture not frontmost");failed = true;return
+        }
+        let area = AppDockFitArea(display:Displays.flip(host.screen.frame),visible:Displays.flip(host.screen.visibleFrame),
+                                  dock:Displays.flip(host.layout.frame),edge:host.layout.edge)
+        let strip = area.recentWindows()
+        var last = cursor
+        defer {
+            if let point = CGEvent(source:nil)?.location,point == last,point != cursor { CGWarpMouseCursorPosition(cursor) }
+        }
+        func doubleClick(_ frame:CGRect) async -> Bool {
+            let point = CGPoint(x:frame.midX,y:frame.minY+13)
+            for n in 1...2 {
+                var hit:AXUIElement?,pid:pid_t = 0
+                guard owner.isActive,window.matches(ax.focused),NSEvent.pressedMouseButtons == 0,
+                      CGEvent(source:nil)?.location == last,
+                      AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,
+                      let hit,AXUIElementGetPid(hit,&pid) == .success,pid == child.processIdentifier,
+                      let down = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
+                      let up = CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left)
+                else { print("Zoom target unavailable or desktop in use");return false }
+                for event in [down,up] {
+                    event.flags = []
+                    event.setIntegerValueField(.mouseEventClickState,value:Int64(n))
+                    event.post(tap:.cghidEventTap)
+                }
+                await wait(0.10)
+                if CGEvent(source:nil)?.location == point { last = point }
+            }
+            await wait(0.65)
+            return true
+        }
+        guard await doubleClick(initial),let expanded = window.rect else { failed = true;return }
+        let safe = area.available(strip:strip)
+        print("Zoom",initial,expanded,"safe area",safe,"strip",strip != nil)
+        guard expanded.width > initial.width,expanded.height > initial.height,
+              safe.insetBy(dx:-1,dy:-1).contains(expanded),expanded.width >= safe.width*0.9,
+              window.matches(ax.focused),await doubleClick(expanded),let restored = window.rect else {
+            failed = true;return
+        }
+        print("Restored",restored)
+        guard WindowImageRef.sameFrame(initial,restored) else { failed = true;return }
+        print("Native title-bar zoom, visible panel and restore PASS")
+    }
+
     @MainActor static func testDockSpaces(_ owner:NSRunningApplication) async {
         let displays = CommandLine.arguments.contains("--dock-displays")
+        let zoom = CommandLine.arguments.contains("--dock-zoom")
         guard !displays || (NSScreen.screens.count >= 2 && NSScreen.screensHaveSeparateSpaces) else {
             print("Two displays with separate Spaces required");failed = true;return
         }
@@ -1034,7 +1106,7 @@ struct NativeTest {
         prefs.appDock.enabled = true
         prefs.appDock.hideSystemDock = false
         prefs.appDock.visibility = .always
-        prefs.appDock.edge = .right
+        prefs.appDock.edge = zoom ? .left:.right
         prefs.appDock.allDisplays = displays
         prefs.appDock.showFolders = false
         let engine = Switcher(prefs)
@@ -1065,6 +1137,7 @@ struct NativeTest {
         send(displays ? "secondary Dune":"primary Birch")
         send("front Amber")
         await wait(0.4)
+        if zoom { await testDockZoom(owner,engine:engine);return }
         let ax = Access.element(owner.processIdentifier)
         let first = NSScreen.screens[0].frame
         let target = displays ? NSScreen.screens.last!.frame:first
@@ -1102,25 +1175,39 @@ struct NativeTest {
                 engine.appDock.activityQueue.async { Thread.sleep(forTimeInterval:0.85) }
             }
             let start = ProcessInfo.processInfo.systemUptime
-            engine.activation.open(row,from:rows.first(where:\.selected))
-            var shown:TimeInterval?
+            if CommandLine.arguments.contains("--external-change") {
+                // Simulate selecting the fixture's own Window menu. The Dock
+                // gets no advance knowledge of a StageLeft activation.
+                engine.catalog.queue.async { _ = row.activate(ifCurrent:{ owner.isActive }) }
+            } else {
+                engine.activation.open(row,from:rows.first(where:\.selected))
+            }
+            var shown:TimeInterval?,onScreen:TimeInterval?
             for _ in 0..<400 {
                 await wait(0.006)
                 guard owner.isActive else { print("Interrupted");failed = true;return }
                 if let host = engine.appDock.hosts.first,host.window.isVisible == desktop {
                     if shown == nil { shown = ProcessInfo.processInfo.systemUptime }
-                    if time.space != nil,!engine.activation.busy { break }
+                    if desktop,onScreen == nil,host.window.windowNumber > 0,
+                       let info = CGWindowListCopyWindowInfo(.optionIncludingWindow,
+                            CGWindowID(host.window.windowNumber)) as? [[String:Any]],
+                       info.first?[kCGWindowIsOnscreen as String] as? Bool == true {
+                        onScreen = ProcessInfo.processInfo.systemUptime
+                    }
+                    if time.space != nil,!engine.activation.busy,(!desktop || onScreen != nil) { break }
                 } else {
                     shown = nil
+                    onScreen = nil
                 }
             }
             guard let change = time.space,let shown,row.focused,let latest = engine.appDock.hosts.first,
-                  latest.window.isVisible == desktop else {
+                  latest.window.isVisible == desktop,(!desktop || onScreen != nil) else {
                 print("Did not settle",i,time.space != nil,row.focused);failed = true;return
             }
             print("Dock Space",desktop ? "desktop":"full",String(format:"event %.1f ms, panel %.1f ms, delta %+.1f ms",
                   1000*(change-start),1000*(shown-start),1000*(shown-change)),
                   "system full",time.full,"same window",latest === previous)
+            if let onScreen { print(String(format:"Dock WindowServer %.1f ms",1000*(onScreen-start))) }
             await wait(0.15)
         }
     }
@@ -1918,6 +2005,60 @@ struct NativeTest {
         print("Dock off, no remaining panel PASS")
     }
 
+    // One ordinary child process stays alive when its last window closes.
+    // No global keyboard monitor or system Dock changes are needed.
+    @MainActor static func testAppFilter(_ owner:NSRunningApplication,from original:NSRunningApplication) async {
+        guard let front = original.bundleIdentifier,original.activationPolicy == .regular else { failed = true; return }
+        let dock = AppDock()
+        defer { dock.trackWindows([],for:.keyboard);dock.stop() }
+        var options = Options()
+        options.keyboard.enabled = true
+        options.applicationShortcut = .command
+        options.appsWithWindowsOnly = true
+        var history = ApplicationHistory()
+        history.refresh(active:original,options:options,enabled:true,runningApps:[original,owner])
+        func check(_ label:String,_ count:Int) async {
+            for _ in 0..<70 where dock.switcherWindowCount(owner) != count { await wait(0.04) }
+            let choice = history.selection(active:front,delta:1,count:dock.switcherWindowCount)
+            let ok = !owner.isTerminated && dock.switcherWindowCount(owner) == count &&
+                history.accepts(front,count:dock.switcherWindowCount) == (count > 0) &&
+                choice?.app == (count > 0 ? identifier:nil)
+            print("App filter",label,"count",dock.switcherWindowCount(owner) ?? -1,ok ? "PASS":"FAIL")
+            if !ok { failed = true }
+        }
+        dock.trackWindows([owner],for:.dock)
+        dock.trackWindows([owner],for:.keyboard)
+        await check("open",1)
+        func visible() -> Bool {
+            let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
+                kCGNullWindowID) as? [[String:Any]] ?? []
+            return rows.contains { row in
+                guard row[kCGWindowOwnerPID as String] as? pid_t == owner.processIdentifier,
+                      let bounds = row[kCGWindowBounds as String] as? [String:Any],
+                      let frame = CGRect(dictionaryRepresentation:bounds as CFDictionary) else { return false }
+                return frame.width > 500 && frame.height > 200
+            }
+        }
+        let originallyVisible = visible()
+        dock.trackWindows([],for:.dock)
+        send("min Amber")
+        await wait(0.85)
+        let minimized = Access.element(owner.processIdentifier).windows.first { $0.name == "Amber" }?.minimized == true
+        let inStrip = originallyVisible && !visible()
+        print("Minimize verified",minimized ? "AXMinimized":inStrip ? "Stage Manager":"no transition")
+        if !minimized && !inStrip { failed = true }
+        if CommandLine.arguments.contains("--desktop") && !minimized { failed = true }
+        await check("minimized, no App Dock",1)
+        send("restore Amber")
+        await wait(0.45)
+        send("close Amber")
+        await check("last window closed",0)
+        send("reopen Amber")
+        await check("reopened",1)
+        dock.trackWindows([],for:.keyboard)
+        if dock.switcherWindowCount(owner) != nil { failed = true }
+    }
+
     @MainActor static func test(original:NSRunningApplication) async {
         await wait(1.6)
         guard let owner = NSRunningApplication(processIdentifier:child.processIdentifier),
@@ -1927,6 +2068,7 @@ struct NativeTest {
                 process?.isActive == true,process?.activationPolicy.rawValue ?? -1)
             failed = true; return
         }
+        if filterTest { await testAppFilter(owner,from:original);return }
         let catalog = Catalog()
         var newKeys:UInt32 = 0
         let activation = Activation(catalog:catalog,keys:{
@@ -1963,7 +2105,8 @@ struct NativeTest {
             failed = true
             return
         }
-        let dockSpaces = CommandLine.arguments.contains("--dock-spaces") || CommandLine.arguments.contains("--dock-displays")
+        let dockSpaces = CommandLine.arguments.contains("--dock-spaces") || CommandLine.arguments.contains("--dock-displays") ||
+            CommandLine.arguments.contains("--dock-zoom")
         if groupTest {
             guard otherChild.isRunning,let peer = NSRunningApplication(processIdentifier:otherChild.processIdentifier),
                   peer.bundleIdentifier == otherIdentifier else { failed = true;return }

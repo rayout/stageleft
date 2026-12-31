@@ -129,7 +129,48 @@ import AppKit
         return context.makeImage()!
     }
 
+    // Run in a separate process to keep other tests out of the footprint.
+    // Retain the same 12 cards throughout two rounds of large previews.
+    @MainActor static func peekTiming() async {
+        func usage() -> (cpu:Double,memory:Double) {
+            var info = rusage_info_v4()
+            let result = withUnsafeMutablePointer(to:&info) { p in
+                p.withMemoryRebound(to:rusage_info_t?.self,capacity:1) { proc_pid_rusage(getpid(),RUSAGE_INFO_V4,$0) }
+            }
+            var r = rusage()
+            precondition(result == 0 && getrusage(RUSAGE_SELF,&r) == 0)
+            let cpu = Double(r.ru_utime.tv_sec+r.ru_stime.tv_sec)*1000 + Double(r.ru_utime.tv_usec+r.ru_stime.tv_usec)/1000
+            return (cpu,Double(info.ri_phys_footprint)/1048576)
+        }
+        var frames = [PreviewPixels](),budget = PreviewBudget()
+        for i in 0..<20 {
+            frames.append(PreviewPixels(image(i,width:1800,height:1125)))
+            for id in budget.record(CGWindowID(i)) { frames[Int(id)].compact() }
+            await Task.yield()
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime+4
+        while frames.prefix(16).contains(where:{ $0.byteCount >= 1800*1125*4 }) {
+            precondition(ProcessInfo.processInfo.systemUptime < deadline,"Compression failed")
+            try? await Task.sleep(nanoseconds:1_000_000)
+        }
+        var cards = [NSImage]()
+        for frame in frames.prefix(12) {
+            guard let cg = await frame.read() else { fatalError("Missing card") }
+            cards.append(NSImage(cgImage:cg,size:.zero))
+        }
+        let opened = usage()
+        for i in 0..<24 {
+            guard let cg = await frames[i%12].read(),cg.width == 1800 else { fatalError("Missing large preview") }
+        }
+        let end = usage()
+        withExtendedLifetime((cards,frames)) {
+            print(String(format:"12 cards %.2f MiB, 24 peeks %.2f MiB, peek CPU %.2f ms",
+                         opened.memory,end.memory,end.cpu-opened.cpu))
+        }
+    }
+
     @MainActor static func main() async {
+        if CommandLine.arguments.contains("--peek-timing") { await peekTiming();return }
         keyboardPeek()
         auditOrder()
         if CommandLine.arguments.contains("--timing") {
@@ -171,14 +212,28 @@ import AppKit
         }
         precondition(budget.recent == Array(ids.suffix(4)))
         let normal = await settled()
+        guard let visible = await storage[10]?.read() else { fatalError("Missing hot frame") }
         compact(budget.adjust(.warning))
         precondition(budget.recent == [12])
         let warning = await settled()
+        let packed = await storage[10]?.read()
+        precondition(visible === packed,"A visible frame was decoded again while compacting")
         compact(budget.adjust(.critical))
         precondition(budget.recent.isEmpty && budget.adjust(.critical).isEmpty)
         let critical = await settled()
         print("12 frames, bytes. Raw",raw,"normal",normal,"warning",warning,"critical",critical)
         precondition(critical < warning && warning < normal && normal < raw)
+        // A visible card and the large preview should share a single decode.
+        // Only the compressed pixels should remain when both are released.
+        weak var released:CGImage?
+        do {
+            guard let card = await storage[1]?.read(),let peek = await storage[1]?.read() else {
+                fatalError("Missing compressed frame")
+            }
+            precondition(card === peek)
+            released = card
+        }
+        precondition(released == nil)
         for id in ids {
             let expected = image(Int(id)-1)
             guard let actual = await storage[id]?.read(),

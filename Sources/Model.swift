@@ -138,6 +138,8 @@ struct Options: Codable, Equatable {
         }
     }
     var switchesApps: Bool { keyboard.enabled && applicationShortcut != .off }
+    // Missing in older preferences. The Dock has its own independent filter.
+    var appsWithWindowsOnly: Bool?
     var excluded = [String:Set<Invocation>]()
     private var windowPrivacy: [String:WindowPrivacy]?
     var protectedApps: [String] { windowPrivacy?.keys.sorted() ?? [] }

@@ -50,6 +50,14 @@ extension SettingsView {
                     .labelsHidden().pickerStyle(.segmented).frame(width:216)
                     .accessibilityLabel(apps).disabled(!profile.wrappedValue.enabled)
                 }
+                rule()
+                let windows = tr("Только приложения с окнами","Only apps with windows")
+                row(windows,tr("Свёрнутые окна и окна на других рабочих столах тоже учитываются.",
+                               "Includes minimized windows and windows on other desktops.")) {
+                    toggle(Binding(get:{ prefs.value.appsWithWindowsOnly == true },
+                                   set:{ prefs.value.appsWithWindowsOnly = $0 }),name:windows)
+                        .disabled(!prefs.value.switchesApps)
+                }
             } else {
                 row(tr("Показывать окна при наведении","Show windows on hover"),
                     tr("На значках системного Dock и панели StageLeft.","On icons in the macOS Dock and the StageLeft Dock.")) {

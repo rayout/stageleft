@@ -176,15 +176,15 @@ final class Catalog {
     }
 
     @discardableResult
-    func record(_ app: NSRunningApplication, rescan:Bool = false) -> Bool {
-        guard let bundle = app.bundleIdentifier, Access.allowed(bundle), !app.isTerminated else { return false }
+    func record(_ app: NSRunningApplication, rescan:Bool = false,cancelled:()->Bool = { false }) -> Bool {
+        guard !cancelled(),let bundle = app.bundleIdentifier, Access.allowed(bundle), !app.isTerminated else { return false }
         let ax = Access.element(app.processIdentifier)
         if !rescan, let focused = ax.focused, !focused.minimized,
-            let found = known[app.processIdentifier]?.first(where: { focused.matches($0.window) }) {
+            let found = known[app.processIdentifier]?.first(where: { focused.matches($0.window) }),!cancelled() {
             order.focus(found.id)
             return true
         }
-        return scan(app).windows.contains(where:\.selectable)
+        return scan(app,cancelled:cancelled).windows.contains(where:\.selectable)
     }
 
     func scan(_ app:NSRunningApplication, forPicker style:Presentation? = nil,

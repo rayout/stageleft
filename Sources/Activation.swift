@@ -6,7 +6,7 @@ struct FocusCheck {
     enum Step { case wait, restore, success, failure }
     static let restoreDeadline = 2.1
     private var earliest: TimeInterval
-    private var lastFocused = false
+    private(set) var lastFocused = false
     private var restored = false
     private(set) var spaceChanged = false
 
@@ -68,8 +68,18 @@ final class Activation {
     }
     var busy: Bool { active != nil }
     var targetID:WindowID? { active?.id }
+    func crossingSpace(to app:NSRunningApplication?) -> Bool {
+        guard let active,active.app == app else { return false }
+        return active.isOtherSpace && !check.spaceChanged
+    }
     func canReturn(to bundle:String) -> Bool {
         active?.app.bundleIdentifier == bundle && previous?.app.bundleIdentifier == bundle
+    }
+    // The second focus sample guards against a Space animation. Once an
+    // ordinary local window already has focus, new user input takes priority.
+    func reachedLocalWindow(in app:NSRunningApplication) -> Bool {
+        guard let active,active.app == app,!active.fullScreen,!active.isOtherSpace else { return false }
+        return check.lastFocused && !check.spaceChanged
     }
     func movedToSpace() {
         if busy { check.moved(at:age) }

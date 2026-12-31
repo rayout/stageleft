@@ -351,15 +351,18 @@ struct CoreTests {
         Checks.check(!String(decoding:legacy,as:UTF8.self).contains("switchApps"))
         let old = try! JSONDecoder().decode(Options.self,from:legacy)
         Checks.check(!old.switchesApps && old.keyboard.enabled && old.shortcut == Shortcut())
+        Checks.check(old.appsWithWindowsOnly == nil)
         prefs.switchApps = true
         let saved = try! JSONDecoder().decode(Options.self,from:JSONEncoder().encode(prefs))
         Checks.check(saved.switchesApps && saved.applicationShortcut == .option)
         var configured = saved
+        configured.appsWithWindowsOnly = true
         for shortcut in [AppShortcut.command,.off,.option] {
             configured.applicationShortcut = shortcut
             let data = try! JSONEncoder().encode(configured)
             let restored = try! JSONDecoder().decode(Options.self,from:data)
             Checks.check(restored.applicationShortcut == shortcut && restored.switchApps == nil)
+            Checks.check(restored.appsWithWindowsOnly == true)
             Checks.check(restored.switchesApps == (shortcut != .off))
             configured.keyboard.enabled = false
             Checks.check(!configured.switchesApps && configured.applicationShortcut == shortcut)
@@ -549,6 +552,46 @@ struct CoreTests {
         Checks.check(!keyboard.awaitingWindow)
     }
 
+    @MainActor static func checkFocusBursts() async {
+        var transition = FocusCheck(crossing:false)
+        Checks.check(transition.sample(at:0.09,focused:true,canRestore:true) == .wait)
+        Checks.check(transition.lastFocused && !transition.spaceChanged)
+        transition.moved(at:0.18)
+        Checks.check(!transition.lastFocused && transition.spaceChanged)
+        Checks.check(transition.sample(at:0.26,focused:true,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:0.45,focused:false,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:0.85,focused:false,canRestore:false) == .wait)
+        Checks.check(transition.sample(at:1.04,focused:false,canRestore:true) == .restore)
+        Checks.check(transition.sample(at:1.25,focused:false,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:1.45,focused:true,canRestore:true) == .wait)
+        Checks.check(transition.sample(at:1.65,focused:true,canRestore:true) == .success)
+        var late = FocusCheck(crossing:true)
+        Checks.check(late.sample(at:0.38,focused:true,canRestore:true) == .wait)
+        late.moved(at:0.68)
+        Checks.check(late.sample(at:0.78,focused:false,canRestore:true) == .wait)
+        Checks.check(late.sample(at:1.12,focused:false,canRestore:false) == .wait)
+        Checks.check(late.sample(at:2.2,focused:false,canRestore:true) == .wait)
+        Checks.check(late.sample(at:2.7,focused:false,canRestore:true) == .failure)
+
+        let observer = FocusObserver()
+        let element = AXUIElementCreateApplication(getpid())
+        var wiped = 0, events = [String]()
+        observer.onDestroyed = { _ in wiped += 1 }
+        observer.onChange = { events.append($0) }
+        for _ in 0..<2000 { observer.notify(kAXUIElementDestroyedNotification,element) }
+        observer.notify(kAXFocusedWindowChangedNotification,element)
+        Checks.check(wiped == 2000 && events == [kAXFocusedWindowChangedNotification])
+        try? await Task.sleep(nanoseconds:140_000_000)
+        Checks.check(events == [kAXFocusedWindowChangedNotification,kAXUIElementDestroyedNotification])
+        observer.notify(kAXUIElementDestroyedNotification,element)
+        observer.stop()
+        try? await Task.sleep(nanoseconds:140_000_000)
+        Checks.check(wiped == 2001 && events.count == 2)
+        var checks = 0
+        let recorded = Catalog().record(.current,rescan:true,cancelled:{ checks += 1;return true })
+        Checks.check(!recorded && checks == 1)
+    }
+
     static func checkQueuedInput() {
         var filter = KeyFilter()
         filter.applications = .option
@@ -596,6 +639,24 @@ struct CoreTests {
         Checks.check(!keyboard.route(.keyDown,0,0,deferred:true))
         drain()
         Checks.check(!keyboard.awaitingWindow)
+        // The timed-out tap must not deliver the queued selection on recovery.
+        keyboard.send = { events.append($0) }
+        events.removeAll()
+        press(50,Shortcut.command)
+        keyboard.interrupted(.tapDisabledByTimeout)
+        drain()
+        Checks.check(events == [.cancel] && !keyboard.selecting && !keyboard.awaitingWindow)
+        events.removeAll()
+        press(50,Shortcut.command)
+        keyboard.interrupted(.tapDisabledByTimeout)
+        keyboard.stop()
+        drain()
+        Checks.check(events.isEmpty && !keyboard.enabled)
+        var failures = 0
+        keyboard.failed = { failures += 1 }
+        keyboard.interrupted(.tapDisabledByUserInput)
+        keyboard.recoverTimeout()
+        Checks.check(failures == 1 && !keyboard.enabled && events == [.cancel])
         keyboard.stop()
     }
 
@@ -629,6 +690,7 @@ struct CoreTests {
     }
 
     static func checkHistory() {
+        checkWindowFilter()
         let editor = SampleApp("Editor",-1), finder = SampleApp("Finder",-2), mail = SampleApp("Mail",-3)
         let agent = SampleApp("Menu",-4), own = SampleApp("StageLeft",getpid())
         let secret = SampleApp("Secret",-5), stopped = SampleApp("Stopped",-6), second = SampleApp("Mail",-7)
@@ -686,6 +748,61 @@ struct CoreTests {
         history.refresh(active:editor,options:prefs,enabled:true,runningApps:processes)
         history.seedOrder([-2,-1,-3],token:token)
         Checks.check(history.selection(active:"Editor",delta:1)?.target == .application("Mail"))
+    }
+
+    static func checkWindowFilter() {
+        let editor = SampleApp("Editor",-1), finder = SampleApp("Finder",-2)
+        let mail = SampleApp("Mail",-3), second = SampleApp("Mail",-4), secret = SampleApp("Secret",-5)
+        mail.testHidden = true
+        let owners = [editor,finder,mail,second,secret]
+        var counts:[pid_t:Int] = [-1:1,-2:0,-3:0,-4:1,-5:1]
+        func count(_ app:NSRunningApplication) -> Int? { counts[app.processIdentifier] }
+        var options = Options()
+        options.keyboard.enabled = true
+        options.applicationShortcut = .command
+        options.excluded = ["Secret":[.keyboard],"Finder":[.dock]]
+        options.appsWithWindowsOnly = true
+        var history = ApplicationHistory()
+        func refresh(_ front:SampleApp) {
+            history.refresh(active:front,options:options,enabled:true,runningApps:owners)
+        }
+        refresh(finder)
+        refresh(editor)
+        history.seedOrder([-2,-1,-3],token:history.seed)
+        Checks.check(history.windowCandidates.count == 4 && !history.windowCandidates.contains(secret))
+        Checks.check(history.accepts("Editor",count:count) && !history.accepts("Secret",count:count))
+        let current = history.selection(active:"Editor",delta:1,count:count)
+        Checks.check(current?.order == ["Editor","Mail"] && current?.app == "Mail")
+        Checks.check(history.apps["Mail"] === second)
+        counts[-2] = 1
+        Checks.check(current?.order == ["Editor","Mail"])
+        Checks.check(history.selection(active:"Editor",delta:1,count:count)?.app == "Finder")
+        counts[-2] = 0
+        refresh(finder)
+        Checks.check(history.accepts("Finder",count:count))
+        Checks.check(history.selection(active:"Finder",delta:1,count:count)?.app == "Editor")
+        Checks.check(history.selection(active:"Finder",delta:-1,count:count)?.app == "Mail")
+        counts[-4] = 0
+        Checks.check(history.selection(active:"Finder",delta:-1,count:count)?.order == ["Editor"])
+        refresh(editor)
+        Checks.check(!history.accepts("Editor",count:count))
+        Checks.check(history.selection(active:"Editor",delta:1,count:count) == nil)
+        // A missing AX reply must not be interpreted as a closed window.
+        counts[-3] = nil
+        Checks.check(history.selection(active:"Editor",delta:1,count:count)?.app == "Mail")
+        Checks.check(history.apps["Mail"] === mail)
+        counts[-4] = 1
+        Checks.check(history.selection(active:"Editor",delta:-1,count:count)?.app == "Mail")
+        Checks.check(history.apps["Mail"] === second)
+        options.appsWithWindowsOnly = false
+        refresh(editor)
+        Checks.check(history.windowCandidates.isEmpty)
+        Checks.check(history.selection(active:"Editor",delta:1,count:count)?.app == "Finder")
+        options.appsWithWindowsOnly = true
+        options.applicationShortcut = .off
+        refresh(editor)
+        Checks.check(history.windowCandidates.isEmpty && history.apps.isEmpty)
+        Checks.check(owners.allSatisfy { $0.events.isEmpty })
     }
 
     // Never use a real network or the user's preferences during tests.
@@ -963,6 +1080,16 @@ struct CoreTests {
     }
 
     @MainActor static func main() async {
+        if CommandLine.arguments.contains("--keyboard") {
+            checkQueuedInput()
+            checkHistory()
+            checkApplications()
+            checkApplicationKeys()
+            checkApplicationFlow()
+            await checkFocusBursts()
+            print("Keyboard checks:",Checks.count)
+            return
+        }
         if CommandLine.arguments.contains("--updates") {
             await checkUpdates()
             print("Release checks:",Checks.count)
@@ -980,6 +1107,7 @@ struct CoreTests {
         checkHistory()
         checkApplicationFlow()
         checkApplicationKeys()
+        await checkFocusBursts()
         checkApplications()
         checkDockTransit()
         checkPeek()
@@ -1183,23 +1311,6 @@ struct CoreTests {
         Checks.check(WindowMenu.uniqueIndex(spaced,in:[plain,spaced]) == nil)
         Checks.check(WindowMenu.uniqueIndex("A",in:["A","A"]) == nil)
         Checks.check(WindowMenu.uniqueIndex("",in:[""]) == nil)
-        var transition = FocusCheck(crossing:false)
-        Checks.check(transition.sample(at:0.09,focused:true,canRestore:true) == .wait)
-        transition.moved(at:0.18)
-        Checks.check(transition.sample(at:0.26,focused:true,canRestore:true) == .wait)
-        Checks.check(transition.sample(at:0.45,focused:false,canRestore:true) == .wait)
-        Checks.check(transition.sample(at:0.85,focused:false,canRestore:false) == .wait)
-        Checks.check(transition.sample(at:1.04,focused:false,canRestore:true) == .restore)
-        Checks.check(transition.sample(at:1.25,focused:false,canRestore:true) == .wait)
-        Checks.check(transition.sample(at:1.45,focused:true,canRestore:true) == .wait)
-        Checks.check(transition.sample(at:1.65,focused:true,canRestore:true) == .success)
-        var late = FocusCheck(crossing:true)
-        Checks.check(late.sample(at:0.38,focused:true,canRestore:true) == .wait)
-        late.moved(at:0.68)
-        Checks.check(late.sample(at:0.78,focused:false,canRestore:true) == .wait)
-        Checks.check(late.sample(at:1.12,focused:false,canRestore:false) == .wait)
-        Checks.check(late.sample(at:2.2,focused:false,canRestore:true) == .wait)
-        Checks.check(late.sample(at:2.7,focused:false,canRestore:true) == .failure)
         // A utility overlay is not a document, while a genuine dialog may
         // have no traffic lights and still be the only way to interact.
         Checks.check(!Catalog.independentDialog(focused:false,main:false,modal:false,controls:false))

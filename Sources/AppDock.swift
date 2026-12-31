@@ -11,7 +11,7 @@ final class AppDockHost {
     private var revealWork:DispatchWorkItem?
     private var hintWork:DispatchWorkItem?
     private let hint = AppDockWindow()
-    private var hides = false
+    fileprivate private(set) var hides = false
     var menuOpen = false
     let groupPanel = AppDockGroupPanel()
     let drag = AppDockDrag()
@@ -80,7 +80,8 @@ final class AppDockHost {
 
     func setVisibility(_ mode:AppDockOptions.Visibility,active:AppDockActivity) {
         hides = active.hides(mode,bar:layout.frame,display:screen.frame,
-                             primaryTop:NSScreen.screens.first?.frame.maxY ?? 0,fullScreens:dock?.fullScreens ?? [])
+                             primaryTop:NSScreen.screens.first?.frame.maxY ?? 0,fullScreens:dock?.fullScreens ?? [],
+                             uncovered:dock?.uncovered.contains(screen.frame) == true)
         if !hides {
             closeWork?.cancel()
             closeWork = nil
@@ -212,6 +213,7 @@ final class AppDockHost {
 }
 
 final class AppDock {
+    let windowFit = AppDockWindowFit()
     weak var engine:Switcher?
     var applications:()->[NSRunningApplication] = { NSWorkspace.shared.runningApplications }
     var openSettings:()->Void = {}
@@ -222,9 +224,13 @@ final class AppDock {
     private(set) var hosts = [AppDockHost]()
     let activityQueue = DispatchQueue(label:"local.stageleft.appdock.activity",qos:.utility)
     private let visibilityQueue = DispatchQueue(label:"local.stageleft.appdock.visibility",qos:.userInitiated)
+    private let focusQueue = DispatchQueue(label:"local.stageleft.appdock.focus",qos:.userInitiated)
     private var visibilityRead:DispatchWorkItem?
+    private var transitionCheck:DispatchWorkItem?
+    fileprivate private(set) var uncovered = [CGRect]()
     fileprivate private(set) var fullScreens = [AppDockFullScreen]()
     private var watches = [pid_t:AppDockWatch]()
+    private var keyboardWatches = [pid_t:AppDockWatch]()
     private(set) var running = [String:NSRunningApplication]()
     private var order = [String]()
     private var groupRecency = Recency<String>()
@@ -244,6 +250,7 @@ final class AppDock {
     func configure(_ switcher:Switcher) {
         engine = switcher
         guard enabled else { stop();return }
+        windowFit.reset()
         attention.changed = { [weak self] in
             guard let self,self.enabled else { return }
             // A picker or a drag freezes the layout, not the attention mark.
@@ -262,6 +269,8 @@ final class AppDock {
     func settingsChanged(from old:AppDockOptions) {
         guard enabled,let engine else { return }
         let current = engine.prefs.appDock
+        if !current.reservesSpace || old.edge != current.edge || old.hidden != current.hidden ||
+            old.allDisplays != current.allDisplays || old.size != current.size { windowFit.reset() }
         let priorInline = inlineAfter
         if old.recentGroupsFirst != current.recentGroupsFirst {
             groupRecency = Recency()
@@ -318,20 +327,23 @@ final class AppDock {
     }
 
     func stop() {
+        windowFit.reset()
         undo.dismiss()
         numberKeys.stop()
         attention.stop()
         inlineAfter.removeAll()
         visibilityRead?.cancel()
         visibilityRead = nil
+        transitionCheck?.cancel()
+        transitionCheck = nil
         fullScreens.removeAll()
+        uncovered.removeAll()
         redraw?.cancel()
         redraw = nil
         deferred = false
         for host in hosts { host.stop() }
         hosts.removeAll()
-        for watch in watches.values { watch.stop() }
-        watches.removeAll()
+        trackWindows([],for:.dock)
         running.removeAll()
         order.removeAll()
         groupRecency = Recency()
@@ -385,20 +397,34 @@ final class AppDock {
         order += AppDockOptions.identifiers(apps.compactMap(\.bundleIdentifier)).filter { !existing.contains($0) }
         let allowed = apps.filter { $0.bundleIdentifier.map(engine.prefs.value.allowsDockClick) == true }
         attention.track(allowed)
-        let eligible = allowed.filter { $0.bundleIdentifier.map(Access.allowed) == true }
-        let pids = Set(eligible.map(\.processIdentifier))
-        for (pid,watch) in watches where !pids.contains(pid) || watch.owner.isTerminated {
-            watch.stop()
-            watches[pid] = nil
-        }
-        for app in eligible {
+        trackWindows(allowed,for:.dock)
+        if let app = engine.currentAppDockOwner,let id = app.bundleIdentifier,
+           running[id] != app || old[id] != app { engine.cancel() }
+        focusChanged(NSWorkspace.shared.frontmostApplication)
+        layout()
+    }
+
+    // Both features use the same event-driven count, even when the Dock
+    // hides an icon or is disabled. Their exclusions remain independent.
+    func trackWindows(_ apps:[NSRunningApplication],for source:Invocation) {
+        let current = source == .dock ? watches:keyboardWatches
+        let other = source == .dock ? keyboardWatches:watches
+        var next = [pid_t:AppDockWatch]()
+        for app in apps {
             let pid = app.processIdentifier
-            if let watch = watches[pid],watch.owner == app {
+            guard let id = app.bundleIdentifier,!app.isTerminated else { continue }
+            if source == .keyboard,let watch = other[pid],watch.owner == app {
+                next[pid] = watch
+                continue
+            }
+            guard Access.allowed(id) else { continue }
+            if let watch = current[pid] ?? other[pid],watch.owner == app {
+                next[pid] = watch
                 if app.isActive { watch.refresh() }
             } else {
                 let watch = AppDockWatch(app,queue:activityQueue)
                 watch.changed = { [weak self,weak watch] in
-                    guard let self,let watch,let id = watch.owner.bundleIdentifier else { return }
+                    guard let self,let watch,self.watches[pid] === watch else { return }
                     // A picker freezes the layout, not the indicator. Update
                     // in place without moving the icon under the pointer.
                     if self.members[id]?.count == 1,var icon = self.icons[id],icon.count != watch.activity.count {
@@ -408,18 +434,23 @@ final class AppDock {
                     }
                     self.scheduleLayout()
                 }
-                watches[pid] = watch
+                next[pid] = watch
                 watch.start()
             }
         }
-        if let app = engine.currentAppDockOwner,let id = app.bundleIdentifier,
-           running[id] != app || old[id] != app { engine.cancel() }
-        focusChanged(NSWorkspace.shared.frontmostApplication)
-        layout()
+        for (pid,watch) in current where next[pid] !== watch && other[pid] !== watch { watch.stop() }
+        if source == .dock { watches = next }
+        else { keyboardWatches = next }
+    }
+
+    func switcherWindowCount(_ app:NSRunningApplication) -> Int? {
+        guard let watch = keyboardWatches[app.processIdentifier],watch.owner == app else { return nil }
+        return watch.activity.count
     }
 
     func settleCount(_ app:NSRunningApplication) {
-        guard enabled,let watch = watches[app.processIdentifier],watch.owner == app else { return }
+        let pid = app.processIdentifier
+        guard let watch = watches[pid] ?? keyboardWatches[pid],watch.owner == app else { return }
         watch.settle()
     }
 
@@ -430,44 +461,138 @@ final class AppDock {
         else { watch.confirm(count) }
     }
 
-    // Apply visibility independently of the debounced window count. Cancel
-    // obsolete work during rapid Space changes, even within the same app.
-    func focusChanged(_ app:NSRunningApplication?) {
+    // The active desktop and monitor geometry can change without changing
+    // the set of running applications, their permissions or our AX observers.
+    func spaceChanged(_ app:NSRunningApplication?) {
+        windowFit.cancel()
+        guard enabled else { return }
+        focusChanged(app)
+        if let app { watches[app.processIdentifier]?.refresh() }
+    }
+
+    func screensChanged() {
+        windowFit.reset()
+        guard enabled else { return }
+        focusChanged(NSWorkspace.shared.frontmostApplication)
+        layout()
+    }
+
+    func titleClick(_ event:NSEvent) {
+        guard enabled,engine?.prefs.appDock.reservesSpace == true,event.type == .leftMouseDown,
+              let cg = event.cgEvent,let app = NSWorkspace.shared.frontmostApplication else { windowFit.cancel();return }
+        let point = cg.location
+        // A global NSEvent can carry the monitor's PID. Bind both clicks to
+        // the foreground owner and recheck its exact AX window before writing.
+        if event.clickCount == 2 { windowFit.finish(point,owner:app);return }
+        windowFit.cancel()
+        guard event.clickCount == 1,let watch = watches[app.processIdentifier],watch.owner == app,
+              !watch.activity.fullScreen,let frame = watch.activity.focused,
+              AppDockFitArea.titleContains(point,in:frame),
+              let host = hosts.first(where:{ !$0.hides && $0.window.isVisible && Displays.flip($0.screen.frame).contains(point) })
+        else { return }
+        let area = AppDockFitArea(display:Displays.flip(host.screen.frame),visible:Displays.flip(host.screen.visibleFrame),
+                                  dock:Displays.flip(host.layout.frame),edge:host.layout.edge)
+        windowFit.begin(watch.owner,point:point,area:area)
+    }
+
+    // Keep WindowServer reads off the AX queue. A slow reply from the last
+    // Space must never block an ordinary desktop from getting its Dock back.
+    func focusChanged(_ app:NSRunningApplication?,windowChanged:Bool = false,allowTransition:Bool = true) {
+        transitionCheck?.cancel()
+        transitionCheck = nil
         visibilityRead?.cancel()
         visibilityRead = nil
         guard enabled,let config = engine?.prefs.appDock,config.visibility != .edge else {
             fullScreens.removeAll()
+            uncovered.removeAll()
             return
         }
         let screens = NSScreen.screens
-        let displays:[AppDockFullScreen.Display] = screens.count < 2 ? [] :
+        let mode = config.visibility
+        let displays:[AppDockFullScreen.Display] = mode == .smart && screens.count < 2 ? [] :
             screens.prefix(config.allDisplays ? Int.max:1).map { ($0.frame,Displays.flip($0.visibleFrame)) }
         fullScreens.removeAll { item in
             watches[item.pid] == nil || !displays.contains(where:{ $0.frame == item.display })
         }
-        let watch = app.flatMap { watches[$0.processIdentifier] }
-        guard watch != nil || (!displays.isEmpty && !watches.isEmpty) else { return }
+        let pid = app?.processIdentifier
+        let watch = pid.flatMap { watches[$0] }
         let owners = displays.isEmpty ? [:]:watches.mapValues(\.owner)
         let previous = fullScreens
+        let switching = engine?.activation.crossingSpace(to:app) == true
+        // On the first full-screen transition AX can hide the panel before
+        // WindowServer has published the full-screen surface's ID.
+        let departing = mode == .always && allowTransition ? hosts.filter(\.hides).map { $0.screen.frame }:[]
+        let checkReturn = !departing.isEmpty
+        let entering = (switching || windowChanged) && !checkReturn
+        let queue = focusQueue
         weak var request:DispatchWorkItem?
         let work = DispatchWorkItem { [weak self,weak watch] in
-            let measurement = watch.flatMap { AppDockActivity.focus(of:$0.owner) }
-            guard request?.isCancelled == false else { return }
-            let full = AppDockFullScreen.read(displays,owners:owners,front:app?.processIdentifier,
-                                              focus:measurement,previous:previous)
-            DispatchQueue.main.async {
-                guard let self,let request,self.visibilityRead === request,self.enabled,
-                      let mode = self.engine?.prefs.appDock.visibility,mode != .edge else { return }
-                self.visibilityRead = nil
-                self.fullScreens = full
-                if let measurement,let watch,watch.owner.isActive { watch.updateFocus(measurement) }
-                let active = NSWorkspace.shared.frontmostApplication.flatMap { self.watches[$0.processIdentifier]?.activity }
-                for host in self.hosts { host.setVisibility(mode,active:active ?? AppDockActivity()) }
+            guard let request,!request.isCancelled else { return }
+            let scan = AppDockFullScreen.scan(displays,front:checkReturn ? pid:nil)
+            let surfaces = scan?.surfaces
+            guard !request.isCancelled else { return }
+            // The outgoing desktop has no full-screen surface when entering
+            // full screen. Read the actual destination for a pending switch.
+            let clear = entering ? []:AppDockFullScreen.uncovered(displays,surfaces:surfaces,mode:mode)
+            if !clear.isEmpty {
+                // Even if the other monitor needs AX confirmation, this
+                // monitor is ready now. Do not wait for the other app.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,self.visibilityRead === request else { return }
+                    self.uncovered = clear
+                    self.fullScreens.removeAll { clear.contains($0.display) }
+                    if clear.count == displays.count { self.visibilityRead = nil }
+                    for host in self.hosts where clear.contains(host.screen.frame) {
+                        host.setVisibility(mode,active:AppDockActivity())
+                    }
+                }
+                if clear.count == displays.count { return }
             }
+            queue.async(execute:DispatchWorkItem { [weak self,weak watch] in
+                guard !request.isCancelled else { return }
+                let needsFocus = mode == .smart || entering || checkReturn || surfaces == nil ||
+                                 surfaces?.contains { $0.window.pid == pid } == true
+                let focus = needsFocus ? watch.flatMap { AppDockActivity.inspect($0.owner,checkDesktop:checkReturn) }:nil
+                guard !request.isCancelled else { return }
+                let measurement = focus?.activity
+                let returning = focus?.desktop == true ? measurement?.focused.flatMap {
+                    scan?.returningDisplay(to:$0,departing:departing,switching:switching)
+                }:nil
+                let remaining = surfaces?.filter { $0.window.display != returning }
+                let full = AppDockFullScreen.read(remaining,owners:owners,front:pid,focus:measurement,
+                                                  previous:previous,cancelled:{ request.isCancelled })
+                DispatchQueue.main.async { [weak self,weak watch] in
+                    guard let self,self.visibilityRead === request else { return }
+                    self.visibilityRead = nil
+                    self.uncovered = clear
+                    self.fullScreens = full + previous.filter { $0.display == returning }
+                    if let measurement,let watch,watch.owner.isActive {
+                        watch.updateFocus(measurement)
+                        if let returning {
+                            self.uncovered.append(returning)
+                            self.verifyTransition()
+                        }
+                    }
+                    let active = NSWorkspace.shared.frontmostApplication.flatMap { self.watches[$0.processIdentifier]?.activity }
+                    for host in self.hosts where !clear.contains(host.screen.frame) {
+                        host.setVisibility(mode,active:active ?? AppDockActivity())
+                    }
+                }
+            })
         }
         request = work
         visibilityRead = work
         visibilityQueue.async(execute:work)
+    }
+
+    // A cancelled gesture may not post activeSpaceDidChange. Reconcile once
+    // after the animation, unless a newer event has already taken over.
+    private func verifyTransition() {
+        let work = DispatchWorkItem { [weak self] in
+            self?.focusChanged(NSWorkspace.shared.frontmostApplication,allowTransition:false)
+        }
+        transitionCheck = work
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.55,execute:work)
     }
 
     private func scheduleLayout() {
@@ -547,7 +672,14 @@ final class AppDock {
         groupIcons = groups
         let screens = NSScreen.screens.prefix(config.allDisplays ? Int.max:1)
         guard !screens.isEmpty else { return }
-        if hosts.map(\.screen) != Array(screens) {
+        // A new NSScreen instance can describe the same physical display.
+        // Keep its existing panel ordered throughout the Space transition.
+        if hosts.count != screens.count || !zip(hosts,screens).allSatisfy({ host,screen in
+            if host.screen == screen { return true }
+            let key = NSDeviceDescriptionKey("NSScreenNumber")
+            guard let id = host.screen.deviceDescription[key] as? NSNumber else { return false }
+            return id == screen.deviceDescription[key] as? NSNumber
+        }) {
             for host in hosts { host.stop() }
             hosts.removeAll()
         }

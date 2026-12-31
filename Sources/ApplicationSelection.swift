@@ -14,12 +14,17 @@ struct ApplicationSelection {
     private(set) var inWindows = false
     private var offset = 0
 
-    init?(running:[String], recent:Recency<String>, active:String, delta:Int) {
+    init?(running:[String], recent:Recency<String>, active:String, delta:Int, empty:Set<String> = []) {
         let ids = recent.sorted(running,active:active)
-        guard ids.first == active, ids.count > 1 else { return nil }
-        order = ids
+        guard ids.first == active else { return nil }
+        order = ids.filter { !empty.contains($0) }
+        guard order.contains(where:{ $0 != active }) else { return nil }
         app = active
-        step(delta)
+        // A click on the desktop makes Finder active, even with no windows.
+        // Start just before the first eligible app without putting Finder back.
+        if empty.contains(active) {
+            focus(delta < 0 ? order[order.count-1]:order[0])
+        } else { step(delta) }
     }
 
     var index: Int { order.firstIndex(of:app) ?? 0 }
@@ -101,12 +106,19 @@ struct ApplicationSelection {
 // permission prompts are needed for a quick application switch.
 struct ApplicationHistory {
     private(set) var apps = [String:NSRunningApplication]()
+    private(set) var windowCandidates = [NSRunningApplication]()
     private var running = [String]()
     private var recent = Recency<String>()
     private(set) var seed = UUID()
     private var initial = [String]()
 
-    func accepts(_ bundle:String) -> Bool { apps[bundle] != nil && apps.count > 1 }
+    // Called in the keyboard event tap. Use only counts already in memory.
+    func accepts(_ bundle:String,count:(NSRunningApplication)->Int? = { _ in nil }) -> Bool {
+        guard apps[bundle] != nil,apps.count > 1 else { return false }
+        return windowCandidates.isEmpty || windowCandidates.contains {
+            $0.bundleIdentifier != bundle && count($0) != 0
+        }
+    }
 
     mutating func refresh(active:NSRunningApplication?, options:Options, enabled:Bool,
                           runningApps:@autoclosure ()->[NSRunningApplication] = NSWorkspace.shared.runningApplications) {
@@ -116,6 +128,7 @@ struct ApplicationHistory {
                   let id = $0.bundleIdentifier, !id.isEmpty, id != Bundle.main.bundleIdentifier else { return false }
             return options.allows(.keyboard,id)
         }
+        windowCandidates = options.appsWithWindowsOnly == true ? candidates:[]
         let previous = apps
         apps.removeAll(keepingCapacity:true)
         running.removeAll(keepingCapacity:true)
@@ -149,8 +162,21 @@ struct ApplicationHistory {
         initial = owners.compactMap { ids[$0] }
     }
 
-    func selection(active:String,delta:Int) -> ApplicationSelection? {
-        ApplicationSelection(running:initial+running,recent:recent,active:active,delta:delta)
+    mutating func selection(active:String,delta:Int,count:(NSRunningApplication)->Int? = { _ in nil }) -> ApplicationSelection? {
+        var empty = Set<String>()
+        if !windowCandidates.isEmpty {
+            // A bundle can have several processes. Hide it only when every
+            // instance is known empty. Prefer a confirmed window to an unknown.
+            for candidate in windowCandidates {
+                guard let id = candidate.bundleIdentifier,let current = apps[id],current != candidate else { continue }
+                let currentCount = count(current),nextCount = count(candidate)
+                if nextCount != 0 && (currentCount == 0 || (currentCount == nil && nextCount != nil)) {
+                    apps[id] = candidate
+                }
+            }
+            for (id,app) in apps where count(app) == 0 { empty.insert(id) }
+        }
+        return ApplicationSelection(running:initial+running,recent:recent,active:active,delta:delta,empty:empty)
     }
 
     func activate(_ bundle:String) -> Bool {

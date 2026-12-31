@@ -11,14 +11,22 @@ struct AppDockActivity:Equatable {
 
     // Visibility on a Space change needs one window, not the Window menu
     // and every open document of every other application.
-    static func focus(of app:NSRunningApplication) -> Self? {
+    static func focus(of app:NSRunningApplication) -> Self? { inspect(app).map(\.activity) }
+
+    static func inspect(_ app:NSRunningApplication,checkDesktop:Bool = false) -> (activity:Self,desktop:Bool)? {
         guard !app.isTerminated,let id = app.bundleIdentifier,Access.allowed(id) else { return nil }
         let ax = Access.element(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax,0.08)
         guard let focus = ax.focused else { return nil }
-        let target = focus.role == kAXSheetRole ? focus.child(kAXParentAttribute):focus
-        guard let target,let rect = target.rect else { return nil }
-        return Self(focused:rect,fullScreen:target.read("AXFullScreen") ?? false)
+        AXUIElementSetMessagingTimeout(focus,0.08)
+        let role = focus.role
+        guard let target = role == kAXSheetRole ? focus.child(kAXParentAttribute):focus else { return nil }
+        if target !== focus { AXUIElementSetMessagingTimeout(target,0.08) }
+        guard let rect = target.rect else { return nil }
+        let full = target.read("AXFullScreen",as:Bool.self)
+        let desktop = checkDesktop && full == false && role == kAXWindowRole &&
+                      target.subrole == kAXStandardWindowSubrole && !rect.isEmpty
+        return (Self(focused:rect,fullScreen:full ?? false),desktop)
     }
 
     // nil means a temporary failure. An unsupported or denied list is a
@@ -75,7 +83,9 @@ struct AppDockActivity:Equatable {
     }
 
     func hides(_ mode:AppDockOptions.Visibility,bar:CGRect,display:CGRect,primaryTop:CGFloat,
-               fullScreens:[AppDockFullScreen]) -> Bool {
+               fullScreens:[AppDockFullScreen],uncovered:Bool = false) -> Bool {
+        // A count from the previous Space can still describe a full-screen window.
+        if mode == .always && uncovered { return false }
         if mode == .edge || fullScreens.contains(where:{ $0.display == display }) { return true }
         return (mode == .smart || fullScreen) && obscures(bar,on:display,primaryTop:primaryTop)
     }
@@ -90,15 +100,63 @@ struct AppDockFullScreen:Equatable {
     let pid:pid_t
     let window:CGWindowID
 
-    static func read(_ displays:[Display],owners:[pid_t:NSRunningApplication],front:pid_t?,
-                     focus:AppDockActivity?,previous:[Self]) -> [Self] {
-        // Focus can change before the old Space leaves the display.
-        // Only visible surfaces can confirm which screen is still occupied.
-        guard !displays.isEmpty,!owners.isEmpty else { return [] }
+    typealias Surface = (window:Self,bounds:CGRect)
+
+    // WindowServer can rule out full screen without contacting any app.
+    // Keep only the geometry and identity of plausible full-screen surfaces.
+    struct Scan {
+        var surfaces = [Surface]()
+        var frontFrames = [CGRect]()
+
+        // During a Space animation AX already knows the destination, while
+        // WindowServer can still report the departing full-screen window.
+        // Never uncover a different monitor, a dialog or a floating panel.
+        func returningDisplay(to frame:CGRect,departing:[CGRect],switching:Bool) -> CGRect? {
+            guard !frame.isEmpty,switching || !frontFrames.contains(where:{ WindowImageRef.sameFrame($0,frame) }) else { return nil }
+            let center = CGPoint(x:frame.midX,y:frame.midY)
+            return surfaces.first { item in
+                departing.contains(item.window.display) && item.bounds.contains(center)
+            }?.window.display
+        }
+    }
+
+    static func scan(_ displays:[Display],front:pid_t?) -> Scan? {
+        guard !displays.isEmpty else { return Scan() }
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
-            kCGNullWindowID) as? [[String:Any]] else { return previous }
+            kCGNullWindowID) as? [[String:Any]] else { return nil }
+        return scan(displays,rows:rows,front:front)
+    }
+
+    static func scan(_ displays:[Display],rows:[[String:Any]],front:pid_t? = nil) -> Scan {
+        var result = Scan()
+        for row in rows {
+            guard row[kCGWindowLayer as String] as? Int == 0,
+                  row[kCGWindowIsOnscreen as String] as? Bool != false,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+                  let id = row[kCGWindowNumber as String] as? CGWindowID,id != kCGNullWindowID,
+                  let data = row[kCGWindowBounds as String] as? [String:Any],
+                  let rect = CGRect(dictionaryRepresentation:data as CFDictionary) else { continue }
+            if pid == front { result.frontFrames.append(rect) }
+            guard let screen = displays.first(where:{ rect.contains($0.area.insetBy(dx:1,dy:1)) }) else { continue }
+            result.surfaces.append((Self(display:screen.frame,pid:pid,window:id),rect))
+        }
+        return result
+    }
+
+    static func uncovered(_ displays:[Display],surfaces:[Surface]?,mode:AppDockOptions.Visibility) -> [CGRect] {
+        guard mode == .always,let surfaces else { return [] }
+        return displays.compactMap { screen in
+            surfaces.contains(where:{ $0.window.display == screen.frame }) ? nil:screen.frame
+        }
+    }
+
+    static func read(_ surfaces:[Surface]?,owners:[pid_t:NSRunningApplication],front:pid_t?,
+                     focus:AppDockActivity?,previous:[Self],cancelled:()->Bool) -> [Self] {
+        guard let surfaces else { return previous }
         var windows = [pid_t:[AXUIElement]]()
-        return visible(displays,rows:rows) { candidate,bounds in
+        return visible(surfaces) { candidate,bounds in
+            guard !cancelled() else { return false }
             let pid = candidate.pid
             guard let app = owners[pid],!app.isTerminated,!app.isHidden else { return false }
             if pid == front,let focus,WindowImageRef.sameFrame(focus.focused,bounds) { return focus.fullScreen }
@@ -112,6 +170,7 @@ struct AppDockFullScreen:Equatable {
             }
             let known = previous.contains(candidate)
             for window in windows[pid] ?? [] {
+                guard !cancelled() else { return false }
                 AXUIElementSetMessagingTimeout(window,0.08)
                 guard let full = window.read("AXFullScreen",as:Bool.self),full || known else { continue }
                 if WindowImageRef.sameFrame(window.rect,bounds) { return full }
@@ -122,22 +181,10 @@ struct AppDockFullScreen:Equatable {
         }
     }
 
-    static func visible(_ displays:[Display],rows:[[String:Any]],
-                        confirmed:(Self,CGRect)->Bool) -> [Self] {
+    static func visible(_ surfaces:[Surface],confirmed:(Self,CGRect)->Bool) -> [Self] {
         var result = [Self]()
-        for row in rows {
-            if result.count == displays.count { break }
-            guard row[kCGWindowLayer as String] as? Int == 0,
-                  row[kCGWindowIsOnscreen as String] as? Bool != false,
-                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let pid = row[kCGWindowOwnerPID as String] as? pid_t,
-                  let id = row[kCGWindowNumber as String] as? CGWindowID,id != kCGNullWindowID,
-                  let data = row[kCGWindowBounds as String] as? [String:Any],
-                  let rect = CGRect(dictionaryRepresentation:data as CFDictionary),
-                  let screen = displays.first(where:{ rect.contains($0.area.insetBy(dx:1,dy:1)) }),
-                  !result.contains(where:{ $0.display == screen.frame }) else { continue }
-            let candidate = Self(display:screen.frame,pid:pid,window:id)
-            if confirmed(candidate,rect) { result.append(candidate) }
+        for (window,bounds) in surfaces where !result.contains(where:{ $0.display == window.display }) {
+            if confirmed(window,bounds) { result.append(window) }
         }
         return result
     }
@@ -191,6 +238,10 @@ final class AppDockWatch {
             let callback:AXObserverCallback = { _,_,name,context in
                 guard let context else { return }
                 let watch = Unmanaged<AppDockWatch>.fromOpaque(context).takeUnretainedValue()
+                // A subtree rebuild may destroy thousands of controls. The
+                // count and its delayed recheck already cover that interval.
+                if name as String == kAXUIElementDestroyedNotification,
+                   watch.pending != nil,watch.settlement != nil { return }
                 let moved = name as String == kAXMovedNotification || name as String == kAXResizedNotification
                 if !moved || watch.owner.isActive { watch.refresh(after:moved ? 0.13:0.065) }
                 if !moved { watch.settle() }

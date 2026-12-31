@@ -1,13 +1,18 @@
 import AppKit
 import SwiftUI
 
-struct AppDockMember:Identifiable {
+struct AppDockMember:Identifiable,Equatable {
     let id:String
     let name:String
     let image:NSImage
     let available:Bool
     let running:Bool
     let active:Bool
+
+    static func == (lhs:Self,rhs:Self) -> Bool {
+        lhs.id == rhs.id && lhs.name == rhs.name && lhs.image === rhs.image &&
+        lhs.available == rhs.available && lhs.running == rhs.running && lhs.active == rhs.active
+    }
 }
 
 struct AppDockGroupGrid:View {

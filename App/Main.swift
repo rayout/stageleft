@@ -219,6 +219,7 @@ enum StageLeft {
 
     func menuWillOpen(_ menu:NSMenu) {
         visibleMenu = menu
+        settings.engine.keyboard.recoverTimeout()
         settings.refresh()
     }
 
@@ -251,7 +252,14 @@ enum StageLeft {
                     default: item(tr("Нет доступа к Dock","Dock access needed"))
                     }
                 }
-                if v.keyboard.enabled {
+                if v.keyboard.enabled && Keyboard.protectedInput {
+                    item(tr("Сочетания приостановлены","Shortcuts paused"))
+                    let reason = tr("В macOS активен защищённый ввод","Secure Input is active in macOS")
+                    if #available(macOS 14.4,*) { menu.items.last?.subtitle = reason }
+                    else { item(reason) }
+                    menu.items.last?.toolTip = tr("Завершите ввод пароля или закройте приложение, которое удерживает защищённый ввод.",
+                                                 "Finish entering your password or quit the app holding Secure Input.")
+                } else if v.keyboard.enabled {
                     item(access.keyboard ? tr("Сочетание ","Shortcut ") + v.shortcut.display:
                         tr("Сочетание недоступно","Shortcut unavailable"))
                     if v.switchesApps && settings.engine.keyboard.switchesApps {

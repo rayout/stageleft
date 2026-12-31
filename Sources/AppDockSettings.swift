@@ -130,6 +130,14 @@ extension SettingsView {
                     }
                 }.labelsHidden().pickerStyle(.segmented).frame(width:244)
             }
+            if prefs.appDock.visibility == .always {
+                rule()
+                let fit = tr("Оставлять место для панели","Leave room for App Dock")
+                row(fit,tr("При двойном клике по заголовку оставлять видимыми панель и недавние окна «Постановщика».",
+                           "Keep App Dock and recent Stage Manager windows visible when you double-click a title bar."),symbol:"macwindow") {
+                    toggle($prefs.appDock.fitOnZoom,name:fit)
+                }
+            }
             rule()
             DisclosureGroup(isExpanded:$dockTimings) {
                 dockSlider(tr("Показать через","Show after"),$prefs.appDock.revealDelay,0...800,10,tr("мс","ms"))

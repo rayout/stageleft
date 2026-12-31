@@ -86,11 +86,13 @@ struct KeyFilter {
 }
 
 final class Keyboard {
+    static var protectedInput:Bool { IsSecureEventInputEnabled() }
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var filter: KeyFilter
     private var generation = 0
     private var secureInput = false
+    private var timedOut = false
     var enabled: Bool {
         guard let tap, CFMachPortIsValid(tap) else { return false }
         return CGEvent.tapIsEnabled(tap:tap)
@@ -126,6 +128,7 @@ final class Keyboard {
         if let tap { CFMachPortInvalidate(tap) }
         source = nil
         tap = nil
+        timedOut = false
         secureInput = false
         pendingWindow = nil
         filter.clear()
@@ -154,14 +157,48 @@ final class Keyboard {
         return true
     }
 
-    private func event(_ type: CGEventType,_ event: CGEvent) -> Bool {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+    // macOS keeps a timed-out port valid. Only recover that same port,
+    // never an explicit user disable, a stopped session or a revoked grant.
+    func recoverTimeout() {
+        guard timedOut,!Self.protectedInput else { return }
+        timedOut = false
+        if let tap,CFMachPortIsValid(tap),AXIsProcessTrusted() {
+            CGEvent.tapEnable(tap:tap,enable:true)
+            if enabled {
+                Diagnostics.current?.record(.keyboardResumed)
+                return
+            }
+        }
+        stop()
+        failed()
+    }
+
+    func interrupted(_ type:CGEventType) {
+        if type == .tapDisabledByTimeout {
+            generation &+= 1
+            pendingWindow = nil
+            filter.clear()
+            timedOut = true
+            Diagnostics.current?.record(.keyboardTimeout)
+            let token = generation
+            DispatchQueue.main.async { [weak self] in
+                guard let self,self.generation == token else { return }
+                self.send(.cancel)
+                self.recoverTimeout()
+            }
+        } else if type == .tapDisabledByUserInput {
             stop()
             send(.cancel)
             failed()
+        }
+    }
+
+    private func event(_ type: CGEventType,_ event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            interrupted(type)
             return false
         }
-        if IsSecureEventInputEnabled() {
+        if Self.protectedInput {
             guard !secureInput else { return false }
             secureInput = true
             generation &+= 1
@@ -208,16 +245,35 @@ final class Keyboard {
 // Track focus changes in the active app without polling inactive processes.
 final class FocusObserver {
     private var observer: AXObserver?
+    private var destruction:DispatchWorkItem?
     var onChange: ((String)->Void)?
     var onDestroyed: ((AXUIElement)->Void)?
     var pid: pid_t?
     func stop() {
+        destruction?.cancel()
+        destruction = nil
         if let observer {
             CFRunLoopRemoveSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(observer),.commonModes)
         }
         observer = nil
         pid = nil
     }
+
+    func notify(_ name:String,_ element:AXUIElement) {
+        guard name == kAXUIElementDestroyedNotification else { onChange?(name);return }
+        // The application observer also sees individual controls disappear.
+        // Drop a destroyed window's saved image immediately, but validate a
+        // whole picker only once per burst, even during continuous AX traffic.
+        onDestroyed?(element)
+        guard onChange != nil,destruction == nil else { return }
+        let task = DispatchWorkItem { [weak self] in
+            self?.destruction = nil
+            self?.onChange?(name)
+        }
+        destruction = task
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.08,execute:task)
+    }
+
     func attach(_ app: NSRunningApplication,destructionOnly:Bool = false) {
         if pid == app.processIdentifier { return }
         stop()
@@ -227,10 +283,7 @@ final class FocusObserver {
         let callback: AXObserverCallback = { _,element,notification,info in
             guard let info else { return }
             let owner = Unmanaged<FocusObserver>.fromOpaque(info).takeUnretainedValue()
-            if notification as String == kAXUIElementDestroyedNotification {
-                owner.onDestroyed?(element)
-            }
-            owner.onChange?(notification as String)
+            owner.notify(notification as String,element)
         }
         guard AXObserverCreate(process,callback,&new) == .success, let new else { return }
         self.observer = new
