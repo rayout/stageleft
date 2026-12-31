@@ -376,8 +376,7 @@ body:has(dialog[open]) { overflow: hidden }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
 
-/* The two apps share a developer and a reciprocal link, without a third site or tracking. */
-.siblings { margin-bottom: clamp(44px, 6vw, 88px) }
+.siblings { display: grid; gap: 20px; margin-bottom: clamp(44px, 6vw, 88px) }
 .sibling {
   display: grid; align-items: center; grid-template-columns: auto 1fr auto;
   gap: clamp(32px, 5vw, 90px); padding: clamp(26px, 3.75vw, 58px);
