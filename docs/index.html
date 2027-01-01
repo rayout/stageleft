@@ -4,26 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101012">
-  <title>StageLeft — Dock previews and window switching for Mac</title>
-  <meta name="description" content="Preview windows in the Dock and switch between them across desktops and Stage Manager groups. Set up a custom Dock with groups, folders and shortcuts.">
+  <title>StageLeft — Dock replacement, Alt-Tab and window previews for Mac</title>
+  <meta name="description" content="Replace the macOS Dock or keep it and add window previews. Use StageLeft’s ⌥Tab or ⌘Tab switcher to choose an app and one of its windows, even on another desktop.">
   <link rel="canonical" href="https://rayout.github.io/stageleft/">
   <link rel="alternate" hreflang="en" href="https://rayout.github.io/stageleft/">
   <link rel="alternate" hreflang="ru" href="https://rayout.github.io/stageleft/ru/">
   <link rel="alternate" hreflang="x-default" href="https://rayout.github.io/stageleft/">
   <link rel="icon" href="assets/stageleft.png" type="image/png">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="StageLeft — Dock previews and window switching for Mac">
-  <meta property="og:description" content="Preview windows in the Dock and switch between them across desktops and Stage Manager groups. Set up a custom Dock with groups, folders and shortcuts.">
-  <meta property="og:image" content="https://rayout.github.io/stageleft/assets/cover.jpg">
-  <meta property="og:image:alt" content="A strip of three Preview windows above the Dock.">
+  <meta property="og:title" content="StageLeft — Dock replacement, Alt-Tab and window previews for Mac">
+  <meta property="og:description" content="Replace the macOS Dock or keep it and add window previews. Use StageLeft’s ⌥Tab or ⌘Tab switcher to choose an app and one of its windows, even on another desktop.">
+  <meta property="og:image" content="https://rayout.github.io/stageleft/assets/switch-apps.png">
+  <meta property="og:image:alt" content="StageLeft’s app switcher with three Finder windows below the row of apps.">
   <meta property="og:url" content="https://rayout.github.io/stageleft/">
   <meta name="twitter:card" content="summary_large_image">
   <script src="language.js?v=examples"></script>
-  <link rel="stylesheet" href="styles.css?v=examples">
-  <script defer src="site.js?v=036"></script>
+  <link rel="stylesheet" href="styles.css?v=dock-tabs">
+  <script defer src="site.js?v=dock-tabs"></script>
   <script defer src="motion.js?v=1"></script>
 </head>
-<body id="top">
+<body id="top" class="product">
 <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="star" viewBox="0 0 24 24"><path fill="currentColor" d="M12 0C13.4 9.3 14.7 10.6 24 12c-9.3 1.4-10.6 2.7-12 12C10.6 14.7 9.3 13.4 0 12 9.3 10.6 10.6 9.3 12 0Z"/></symbol>
   <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13" /></symbol>
@@ -38,7 +38,7 @@
 </svg>
 <a class="skip" href="#main">Skip to content</a>
 <header class="wrap">
-  <a class="brand" href="#top" aria-label="StageLeft home"><img src="assets/stageleft.png" width="50" height="50" alt="">StageLeft</a>
+  <a class="brand" href="#top" aria-label="StageLeft home"><img src="assets/stageleft.png" width="50" height="50" alt=""></a>
   <nav aria-label="Main">
     <a class="feature-link" href="features.html">Features</a>
     <a class="shortcuts-link" href="#shortcuts">Shortcuts</a>
@@ -53,9 +53,10 @@
 <main id="main">
   <section class="hero wrap" aria-labelledby="headline">
     <div class="intro">
-      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Window switcher for Mac</p>
-      <h1 id="headline">Window<br><em>previews</em></h1>
-      <p class="lead">Five browser windows share one Dock icon. Hover over it and click the thumbnail you want. StageLeft can take you to a window on another desktop or in another Stage Manager group.</p>
+      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> For macOS</p>
+      <h1 id="headline">StageLeft</h1>
+      <p class="lead">Choose an app and one of its windows in the same switcher, even if the window is on another desktop.</p>
+      <p class="lead">StageLeft adds window previews to the macOS Dock. You can also replace it with a Dock that lets you group apps and pin folders.</p>
       <div class="actions">
         <a class="cta" href="#get"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>Get StageLeft</a>
         <a class="watch" id="watch" href="assets/stageleft-film.mp4" aria-haspopup="dialog" aria-label="Watch the StageLeft demo, 32 seconds">
@@ -68,14 +69,78 @@
       </div>
       <p class="version"><a href="#whats-new">v0.3.6</a> <span>·</span> macOS 14+ <span>·</span> Apple silicon &amp; Intel</p>
     </div>
-    <figure class="tour" aria-label="Try the window picker">
+    <figure class="tour" aria-label="StageLeft app switcher and App Dock">
       <div class="orbit" aria-hidden="true">
         <div class="ring"></div><div class="ring"></div><div class="ring"></div>
         <svg class="icon" aria-hidden="true"><use href="#star"/></svg><svg class="icon" aria-hidden="true"><use href="#star"/></svg><svg class="icon" aria-hidden="true"><use href="#star"/></svg>
       </div>
+      <div class="workspace">
+        <svg class="horizon" viewBox="0 0 1200 750" aria-hidden="true" focusable="false">
+          <path fill="#77527b" d="M0 259 108 398 307 252 526 430 710 299 886 446 1000 356 1200 210V750H0Z"/>
+          <path fill="#4a406b" d="M0 394 190 459 290 439 499 516 698 397 860 489 1025 441 1200 316V750H0Z"/>
+          <circle cx="850" cy="623" r="43" fill="#ffe0b5"/>
+          <path fill="#65557e" d="M0 501 88 549 190 628 305 585 452 664 575 592 592 598 625 585 698 632 773 607 863 657 1010 598 1100 484 1200 406V750H0Z"/>
+          <path fill="#443f68" d="M0 508 190 675 362 619 518 671 666 623 789 682 953 610 1010 619 1091 569 1200 497V750H0Z"/>
+          <path fill="#29284b" d="M0 519 190 607 305 662 436 689 543 678 748 723 838 687 920 669 1010 628 1200 542V750H0Z"/>
+        </svg>
+        <a class="switcher-hero" href="assets/switch-apps.png" aria-label="Enlarge the StageLeft app switcher" aria-haspopup="dialog">
+          <img width="1544" height="736" fetchpriority="high" src="assets/switch-apps.png" alt="StageLeft shows three windows below the selected Finder icon, including one minimized window.">
+        </a>
+        <a class="dock-hero" href="assets/app-dock.png" aria-label="Show App Dock settings" aria-haspopup="dialog">
+          <img width="1580" height="1420" src="assets/app-dock.png" alt="StageLeft App Dock with pinned apps, Downloads and Trash.">
+        </a>
+      </div>
+      <figcaption class="areas">
+        <a href="#app-dock">App Dock <span aria-hidden="true">↓</span></a>
+        <a href="#shortcuts">App switcher <span aria-hidden="true">↓</span></a>
+        <a href="#previews">Window previews <span aria-hidden="true">↓</span></a>
+      </figcaption>
+    </figure>
+  </section>
+  <section id="app-dock" class="pair wrap feature" aria-labelledby="dock-title">
+    <div>
+      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> App Dock</p>
+      <h2 id="dock-title">Replace the macOS Dock</h2>
+      <p>Pin apps and folders, drag icons to reorder them and group related apps. With “Only apps with windows” on, unpinned apps disappear when you close their last window.</p>
+      <p>Give each icon its own click action. A click on Mail can minimize or restore its window, while a click on your browser can show all its windows. The grid opens <a href="https://rayout.github.io/apsio/?lang=en">Apsio</a> if installed.</p>
+      <p>Turn on <strong>App Dock</strong> in Settings. Turn it off to bring back the macOS Dock.</p>
+      <a class="text-link" href="features.html#dock">Set up App Dock <span aria-hidden="true">→</span></a>
+    </div>
+    <a class="window" id="dock-shot" href="assets/app-dock.png" aria-haspopup="dialog" aria-label="Enlarge App Dock settings">
+      <img src="assets/app-dock.png" width="1580" height="1420" loading="lazy" alt="StageLeft settings for group previews, recent apps and separate app icons.">
+      <span aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
+    </a>
+  </section>
+  <section id="shortcuts" class="pair wrap feature" aria-labelledby="switch-title">
+    <div>
+      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> App switcher</p>
+      <h2 id="switch-title">Choose a window with the keyboard</h2>
+      <p>In Keyboard settings, choose <strong>⌥Tab</strong> (Alt + Tab) to keep the macOS ⌘Tab shortcut. Choose <strong>⌘Tab</strong> to replace the system switcher.</p>
+      <p>Hold ⌥ or ⌘, highlight an app and press ↓. Use the arrow keys to pick a window, then release the modifier. Minimized windows are included.</p>
+      <p>To switch windows within one app, use <a href="features.html#keyboard">⌘&nbsp;+&nbsp;&#96;</a>.</p>
+      <a href="assets/switch-apps.png" id="key-shot" aria-haspopup="dialog" class="text-link" data-alt="Three Finder windows in the app switcher.">View the app switcher <svg class="icon" aria-hidden="true"><use href="#expand"/></svg></a>
+    </div>
+    <dl class="keys">
+      <div><dt>Switch apps</dt><dd><kbd>⌥</kbd><kbd>Tab</kbd> / <kbd>⌘</kbd><kbd>Tab</kbd></dd></div>
+      <div><dt>Show windows</dt><dd><kbd>↓</kbd></dd></div>
+      <div><dt>Select a window</dt><dd><kbd>←</kbd><kbd>→</kbd></dd></div>
+      <div><dt>Back to apps</dt><dd><kbd>↑</kbd></dd></div>
+      <div><dt>Previous window</dt><dd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
+      <div><dt>Cancel</dt><dd><kbd>Esc</kbd></dd></div>
+    </dl>
+  </section>
+  <section id="previews" class="pair wrap feature preview-gallery" aria-labelledby="gallery-title">
+    <div>
+      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Window previews</p>
+      <h2 id="gallery-title">Previews in the Dock</h2>
+      <p>Hover over an app icon to see its windows, including windows on other desktops and in other Stage Manager groups. Click a thumbnail to switch to it.</p>
+      <p>Rest the pointer on a thumbnail to see a larger view. Move it away and keep typing in the app you were using.</p>
+      <a class="text-link" href="features.html#layouts">Layouts and search <span aria-hidden="true">→</span></a>
+    </div>
+    <figure class="tour" aria-label="Try the window picker">
       <div class="demo">
         <a id="zoom" class="window" href="assets/previews.jpg" aria-label="Enlarge the example" aria-haspopup="dialog">
-          <img id="shot" width="1800" height="1125" fetchpriority="high" src="assets/previews.jpg" alt="A strip of three Preview windows above the Dock.">
+          <img id="shot" width="1800" height="1125" loading="lazy" src="assets/previews.jpg" alt="A strip of three Preview windows above the Dock.">
           <span><svg class="icon" aria-hidden="true"><use href="#expand"/></svg></span>
         </a>
         <div id="targets" role="group" aria-label="Sample windows" hidden>
@@ -99,13 +164,13 @@
   </section>
   <section class="feature-overview wrap" aria-labelledby="features-title">
     <div class="feature-heading">
-      <h2 class="eyebrow" id="features-title"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Inside StageLeft</h2>
+      <h2 class="eyebrow" id="features-title"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> StageLeft in action</h2>
       <a class="text-link" href="features.html">All features <span aria-hidden="true">→</span></a>
     </div>
     <div class="motion-story" data-showcase>
       <div class="scene-info" aria-live="polite">
           <div class="scene-copy" id="example-0">
-            <h3>Three windows, one icon</h3>
+            <h3>A closer look</h3>
             <p>Hover over Preview to see all three photographs. Rest the pointer on Kyoto for a larger view, then click to bring that window forward.</p>
             <a href="features.html#peek">How previews work <span aria-hidden="true">→</span></a>
           </div>
@@ -115,12 +180,12 @@
             <a href="features.html#keyboard">Keyboard shortcuts <span aria-hidden="true">→</span></a>
           </div>
           <div class="scene-copy" id="example-2" hidden>
-            <h3>Close just one photo</h3>
+            <h3>Close a single window</h3>
             <p>Click the close button on a thumbnail. The other photos stay open and you can carry on in the app you were using.</p>
             <a href="features.html#controls">Thumbnail controls <span aria-hidden="true">→</span></a>
           </div>
           <div class="scene-copy" id="example-3" hidden>
-            <h3>A view that fits</h3>
+            <h3>Preview layouts</h3>
             <p>Fan out three photos or search a list of twenty documents by name. StageLeft can choose a view based on how many windows you have.</p>
             <a href="features.html#layouts">All five layouts <span aria-hidden="true">→</span></a>
           </div>
@@ -145,16 +210,16 @@
     </div>
     <div class="highlights">
       <div>
-        <h3><a href="features.html#apps">Go straight to a window</a></h3>
-        <p>In the ⌘Tab switcher, keep holding ⌘ and press ↓ to see that app’s windows. Release ⌘ to bring your selection forward.</p>
+        <h3><a href="features.html#groups">Windows across a group</a></h3>
+        <p>Hold ⌥ and drag one app onto another. Enable group previews to see windows from every app in the group on hover.</p>
       </div>
       <div>
         <h3><a href="features.html#drag">Drop a file into a draft</a></h3>
-        <p>Drag a file from Finder to Mail and pause over the draft’s thumbnail. Once the message comes forward, drop the file into it.</p>
+        <p>Drag a file from Finder to Mail and hover over the draft’s thumbnail. Drop the file into the message when it comes forward.</p>
       </div>
       <div>
-        <h3><a href="features.html#dock">Set up your own Dock</a></h3>
-        <p>Pin folders, group apps and decide what clicking each icon does. You can turn on App Dock in place of the macOS Dock.</p>
+        <h3><a href="features.html#keyboard">Switch within one app</a></h3>
+        <p>Press ⌘ and the key to the left of 1 to return to the previous window. With “Switch through group windows” on, keep cycling to reach windows from other apps in the group.</p>
       </div>
     </div>
   </section>
@@ -171,35 +236,6 @@
       <span aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
     </a>
   </section>
-  <section id="app-dock" class="pair wrap feature" aria-labelledby="dock-title">
-    <div>
-      <h2 id="dock-title">Windows in a group</h2>
-      <p>Hold ⌥ and drag your editor onto your browser in App Dock. The two apps now share a group.</p>
-      <p>Turn on group previews in <strong>App Dock → Actions</strong>. Hover over the group to see windows from both apps.</p>
-      <p>With “Switch through group windows” on, ⌘&nbsp;+&nbsp;&#96; cycles through the current app’s windows first, then the rest of the group.</p>
-      <p>Click the grid to open <a href="https://rayout.github.io/apsio/?lang=en">Apsio</a> if it’s installed.</p>
-    </div>
-    <a class="window" id="dock-shot" href="assets/app-dock.png" aria-haspopup="dialog" aria-label="Enlarge App Dock settings">
-      <img src="assets/app-dock.png" width="1580" height="1420" loading="lazy" alt="StageLeft settings for group previews, recent apps and separate app icons.">
-      <span aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
-    </a>
-  </section>
-  <section id="shortcuts" class="pair wrap">
-    <div>
-      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Keyboard</p>
-      <h2>Back to the last window</h2>
-      <p>Enable keyboard switching. Tap ⌘ and the key to the left of 1 to return to the last window in this app. To browse the rest, hold ⌘ and keep tapping the same key.</p>
-      <a href="assets/keys.jpg" id="key-shot" aria-haspopup="dialog" class="text-link" data-alt="The keyboard switcher selects a minimized window.">See an example <svg class="icon" aria-hidden="true"><use href="#expand"/></svg></a>
-    </div>
-    <dl class="keys">
-      <div><dt>Previous window</dt><dd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
-      <div><dt>Choose an app</dt><dd><kbd>⌥</kbd> / <kbd>⌘</kbd><kbd>Tab</kbd></dd></div>
-      <div><dt>Cycle backwards</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
-      <div><dt>Move between windows</dt><dd><kbd>←</kbd><kbd>→</kbd></dd></div>
-      <div><dt>Switch to selection</dt><dd><kbd>Return</kbd></dd></div>
-      <div><dt>Cancel</dt><dd><kbd>Esc</kbd></dd></div>
-    </dl>
-  </section>
   <section class="wrap" id="get">
     <div class="install pair">
       <div>
@@ -213,7 +249,7 @@
       </div>
       <div class="steps">
         <h3>Install on your Mac</h3>
-        <p>Open the DMG and drag StageLeft to Applications. The first time you open it, choose the Dock, keyboard shortcuts or both.</p>
+        <p>Open the DMG and drag StageLeft to Applications. On first launch, choose Dock previews, keyboard switching or both. App Dock is a separate option.</p>
         <p>macOS asks for Screen Recording access to show thumbnails. Choose “Titles only” if you’d prefer to pick windows by name.</p>
         <a class="text-link" href="https://github.com/rayout/stageleft#build-from-source">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
       </div>
@@ -227,7 +263,7 @@
     <div class="questions">
       <details>
         <summary>Can I keep the macOS Dock?</summary>
-        <p>Yes. App Dock hides the macOS Dock by default. To see both, go to <strong>Settings → App Dock → General</strong> and turn off “Hide the macOS Dock”.</p>
+        <p>Yes. App Dock is off by default. You can use previews and the app switcher on their own. To keep both Docks visible, turn off “Hide the macOS Dock” in <strong>Settings → App Dock → General</strong>.</p>
         <p>The macOS Dock restarts briefly. Your previous settings return when you turn off App Dock, pause StageLeft or quit.</p>
         <p>Right-click the grid to choose when App Dock appears. On a second display, it stays hidden over full-screen apps until you move the pointer to the edge.</p>
       </details>
@@ -294,7 +330,7 @@
       <span class="sibling-copy">
         <span class="eyebrow">More by rayout</span>
         <strong>StageTerm</strong>
-        <span>A drop-down terminal for macOS and Linux. Start a project with your tabs in place and follow running tasks while the panel is hidden.</span>
+        <span>A terminal for macOS and Linux that drops down over your editor. Switch between projects and keep an eye on running commands while the panel is hidden.</span>
       </span>
       <span class="visit">Explore StageTerm <svg class="icon" aria-hidden="true"><use href="#external"/></svg></span>
     </a>

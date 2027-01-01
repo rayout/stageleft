@@ -4,22 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101012">
-  <title>StageLeft features</title>
-  <meta name="description" content="Need a figure from a spreadsheet while you’re writing an email? Hold the pointer over its thumbnail to read it. Click if you need to make an edit.">
+  <title>StageLeft features — App Dock, Alt-Tab and window previews</title>
+  <meta name="description" content="Set up App Dock, choose ⌥Tab or ⌘Tab for the app switcher, group apps and customize window previews on Mac.">
   <link rel="canonical" href="https://rayout.github.io/stageleft/features.html">
   <link rel="alternate" hreflang="en" href="https://rayout.github.io/stageleft/features.html">
   <link rel="alternate" hreflang="ru" href="https://rayout.github.io/stageleft/ru/features.html">
   <link rel="alternate" hreflang="x-default" href="https://rayout.github.io/stageleft/features.html">
   <link rel="icon" href="assets/stageleft.png" type="image/png">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="StageLeft features">
-  <meta property="og:description" content="Need a figure from a spreadsheet while you’re writing an email? Hold the pointer over its thumbnail to read it. Click if you need to make an edit.">
-  <meta property="og:image" content="https://rayout.github.io/stageleft/assets/cover.jpg">
-  <meta property="og:image:alt" content="A strip of three Preview windows above the Dock.">
+  <meta property="og:title" content="StageLeft features — App Dock, Alt-Tab and window previews">
+  <meta property="og:description" content="Set up App Dock, choose ⌥Tab or ⌘Tab for the app switcher, group apps and customize window previews on Mac.">
+  <meta property="og:image" content="https://rayout.github.io/stageleft/assets/switch-apps.png">
+  <meta property="og:image:alt" content="StageLeft’s app switcher with three Finder windows below the row of apps.">
   <meta property="og:url" content="https://rayout.github.io/stageleft/features.html">
   <meta name="twitter:card" content="summary_large_image">
   <script src="language.js?v=examples"></script>
-  <link rel="stylesheet" href="styles.css?v=examples">
+  <link rel="stylesheet" href="styles.css?v=dock-tabs">
   <script defer src="motion.js?v=1"></script>
 </head>
 <body id="top" class="guide-page">
@@ -44,32 +44,86 @@
   <div class="guide-heading">
     <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Windows and the Dock on Mac</p>
     <h1><em>StageLeft</em> features</h1>
-    <p class="lead">Need a figure from a spreadsheet while you’re writing an email? Hold the pointer over its thumbnail to read it. Click if you need to make an edit.</p>
+    <p class="lead">App Dock can replace the macOS Dock. The app switcher and window previews work independently, so you can keep the system Dock and use either feature.</p>
   </div>
   <div class="guide-body">
     <aside id="contents">
       <nav aria-label="Sections">
-        <a href="#peek">Dock previews</a>
-        <a href="#controls">Window controls</a>
-        <a href="#drag">Dragging files</a>
-        <a href="#keyboard">Keyboard shortcuts</a>
-        <a href="#apps">App switcher</a>
         <a href="#dock">App Dock</a>
+        <a href="#apps">⌥Tab and ⌘Tab</a>
+        <a href="#peek">Window previews</a>
         <a href="#groups">Groups and quick launch</a>
         <a href="#clicks">Click and scroll</a>
-        <a href="#screens">Displays and position</a>
+        <a href="#screens">Position and displays</a>
+        <a href="#keyboard">Windows in one app</a>
         <a href="#layouts">Layouts and search</a>
+        <a href="#controls">Window controls</a>
+        <a href="#drag">Dragging files</a>
         <a href="#privacy">Privacy and access</a>
         <a href="#settings">Settings and updates</a>
       </nav>
     </aside>
     <div class="guide-sections">
+      <section id="dock" aria-labelledby="heading-dock">
+        <h2 id="heading-dock">Replace the macOS Dock</h2>
+        <p>Turn on App Dock in StageLeft settings. It hides the macOS Dock by default. To keep both visible, turn off “Hide the macOS Dock” in App Dock → General.</p>
+        <figure class="illustration">
+          <a href="assets/app-dock.png" aria-label="Enlarge. App Dock settings with a sample row of icons and controls for groups"><img src="assets/app-dock.png" width="1580" height="1420" fetchpriority="high" alt="App Dock settings with a sample row of icons and controls for groups"></a>
+          <figcaption>The sample in Settings lets you try icon sizes and hover effects.</figcaption>
+        </figure>
+        <dl class="guide-notes">
+          <div>
+            <dt>Start with your apps</dt>
+            <dd>In App Dock → Apps, add apps from the macOS Dock or pick them individually. Drag icons to reorder them. Right-click an app to pin it or remove it from the panel.</dd>
+          </div>
+          <div>
+            <dt>Hide apps with no windows</dt>
+            <dd>Turn on “Only apps with windows” in App Dock settings. An unpinned app disappears when you close its last window. Pinned apps stay in place.</dd>
+          </div>
+          <div>
+            <dt>Folders and files</dt>
+            <dd>Pin a project folder to browse it from App Dock or open it in Finder. You can also show Downloads and Trash.</dd>
+          </div>
+          <div>
+            <dt>The grid button</dt>
+            <dd>Auto opens Apsio when it’s installed. You can choose Apsio, the macOS Apps view or the Applications folder. Right-click the grid to open the panel menu.</dd>
+          </div>
+          <div>
+            <dt>Restore the macOS Dock</dt>
+            <dd>Turn off App Dock, pause StageLeft or quit. Your previous Dock settings return. The macOS Dock briefly restarts when StageLeft changes its visibility.</dd>
+          </div>
+        </dl>
+        <a class="to-contents" href="#contents">All sections ↑</a>
+      </section>
+      <section id="apps" aria-labelledby="heading-apps">
+        <h2 id="heading-apps">The app and window switcher</h2>
+        <p>In Keyboard settings, choose ⌥Tab (Alt + Tab) to keep the system ⌘Tab shortcut, or choose ⌘Tab to replace the macOS switcher. Both options work with App Dock turned off.</p>
+        <figure class="illustration">
+          <a href="assets/switch-apps.png" aria-label="Enlarge. Finder selected in the app switcher with three windows below"><img src="assets/switch-apps.png" width="1544" height="736" loading="lazy" alt="Finder selected in the app switcher with three windows below"></a>
+          <figcaption>Press ↓ to see windows in the selected app. Finder has three windows here, including a minimized one.</figcaption>
+        </figure>
+        <dl class="guide-notes">
+          <div>
+            <dt>Selecting a window</dt>
+            <dd>Hold ⌥ or ⌘ and press Tab to highlight an app. Press ↓, choose a window with ← or → and release the modifier. Press ↑ to return to the apps, or Shift + Tab to move back.</dd>
+          </div>
+          <div>
+            <dt>Apps without windows</dt>
+            <dd>With “Only apps with windows” enabled, Finder disappears from the switcher when you close its last window. Minimized windows still count.</dd>
+          </div>
+          <div>
+            <dt>Other desktops</dt>
+            <dd>Selecting a window on another desktop takes you to that desktop.</dd>
+          </div>
+        </dl>
+        <a class="to-contents" href="#contents">All sections ↑</a>
+      </section>
       <section id="peek" aria-labelledby="heading-peek">
-        <h2 id="heading-peek">Check a window without switching</h2>
-        <p>Hover over an app in the Dock to see its windows, including minimized ones. Click a thumbnail to switch. If you only need to check a number in a spreadsheet, just pause over the thumbnail.</p>
+        <h2 id="heading-peek">Window previews in either Dock</h2>
+        <p>Hover over an icon in the macOS Dock or StageLeft’s App Dock to see the app’s windows. Click a thumbnail to switch to it, or rest the pointer on it for a larger view.</p>
         <figure class="illustration" data-showcase data-manual>
           <div class="example-frame">
-            <a href="assets/peek-1.jpg" aria-label="Enlarge. A large preview of Kyoto over a dimmed desktop"><img src="assets/peek-1.jpg" width="1800" height="1125" alt="A large preview of Kyoto over a dimmed desktop"></a>
+            <a href="assets/peek-1.jpg" aria-label="Enlarge. A large preview of Kyoto over a dimmed desktop"><img src="assets/peek-1.jpg" width="1800" height="1125" loading="lazy" alt="A large preview of Kyoto over a dimmed desktop"></a>
           <div class="motion-screen" id="clip-peek" hidden data-file="assets/examples.mp4" data-from="0.4" data-to="9.25">
           <img class="motion-poster" src="assets/peek-1.jpg" alt="" loading="lazy">
           <video preload="none" muted playsinline disablepictureinpicture aria-hidden="true"></video>
@@ -106,8 +160,169 @@
         </dl>
         <a class="to-contents" href="#contents">All sections ↑</a>
       </section>
+      <section id="groups" aria-labelledby="heading-groups">
+        <h2 id="heading-groups">App groups and quick launch</h2>
+        <p>Hold ⌥ and drag one icon onto another to start a group. You can group a browser, a terminal and an editor for a project, name the group and move it as a unit.</p>
+        <dl class="guide-notes">
+          <div>
+            <dt>Edit a group</dt>
+            <dd>Right-click the group to change its members. Move an app back to the panel or ungroup the whole set.</dd>
+          </div>
+          <div>
+            <dt>See all the windows</dt>
+            <dd>Enable “Group window previews” in App Dock → Actions. Hover over the group to see windows from every app in it. Put recent apps on the left or hide duplicate icons in the same settings.</dd>
+          </div>
+          <div>
+            <dt>Switch through the group</dt>
+            <dd>Turn on “Switch through group windows” in Keyboard. Hold ⌘ and tap the key to the left of 1. You’ll go through the current app’s windows first, followed by the other windows in the group.</dd>
+          </div>
+          <div>
+            <dt>Number keys</dt>
+            <dd>Enable Quick launch in App Dock → Actions. Numbers 1–9 follow the order of apps and groups on your main Dock, skipping Finder folders. Press again to cycle through windows.</dd>
+          </div>
+          <div>
+            <dt>Keep browser shortcuts</dt>
+            <dd>If you choose ⌘1–9, App Dock handles the numbers it uses. To keep ⌘1–9 for browser tabs, choose ⌃⌘1–9, ⌥⌘1–9 or ⌃⌥⌘1–9 for App Dock.</dd>
+          </div>
+        </dl>
+        <a class="to-contents" href="#contents">All sections ↑</a>
+      </section>
+      <section id="clicks" aria-labelledby="heading-clicks">
+        <h2 id="heading-clicks">Choose what a click does</h2>
+        <p>A click could minimize your single email window or show previews of ten browser windows. Set the default in App Dock → Actions and add rules for individual apps.</p>
+        <dl class="guide-notes">
+          <div>
+            <dt>Cycle windows</dt>
+            <dd>Click once to return to the app. Each click after that moves to the next window.</dd>
+          </div>
+          <div>
+            <dt>Focus or preview</dt>
+            <dd>One window comes forward right away. For several windows you’ll see a picker. “Minimize or preview” also lets you minimize a single window.</dd>
+          </div>
+          <div>
+            <dt>Middle click</dt>
+            <dd>Choose a window, reveal the app in Finder or hide and show the app. You can turn the action off.</dd>
+          </div>
+          <div>
+            <dt>Scroll through windows</dt>
+            <dd>Turn this on and scroll over the app icon with the mouse wheel or two fingers on a trackpad.</dd>
+          </div>
+        </dl>
+        <a class="to-contents" href="#contents">All sections ↑</a>
+      </section>
+      <section id="screens" aria-labelledby="heading-screens">
+        <h2 id="heading-screens">Dock position and visibility</h2>
+        <p>Place App Dock on the left, right or bottom edge. Adjust alignment, distance from the edge and the delay before it appears. You can show it on every display.</p>
+        <dl class="guide-notes">
+          <div>
+            <dt>Always</dt>
+            <dd>The panel stays visible on your desktop. On a second display with a full-screen app, it stays hidden until you move the pointer to the edge.</dd>
+          </div>
+          <div>
+            <dt>Smart</dt>
+            <dd>App Dock hides if it overlaps the active window. Move the pointer to the screen edge to bring it back.</dd>
+          </div>
+          <div>
+            <dt>At edge</dt>
+            <dd>App Dock appears when the pointer reaches the edge you chose.</dd>
+          </div>
+          <div>
+            <dt>Leave room for App Dock</dt>
+            <dd>In Always mode you can reserve space for App Dock. Double-click a window’s title bar to fill the desktop while keeping App Dock and the visible Stage Manager strip in view.</dd>
+          </div>
+          <div>
+            <dt>Icon appearance</dt>
+            <dd>In App Dock → Style, try glass, a matte background or tiles. Show a window count as dots or a number, or use a simple line. Try the lift and wave effects on hover.</dd>
+          </div>
+          <div>
+            <dt>When an app needs attention</dt>
+            <dd>An exclamation mark appears on the icon so you can spot a request even when the macOS Dock is hidden.</dd>
+          </div>
+        </dl>
+        <a class="to-contents" href="#contents">All sections ↑</a>
+      </section>
+      <section id="keyboard" aria-labelledby="heading-keyboard">
+        <h2 id="heading-keyboard">Windows in one app</h2>
+        <p>Tap ⌘ and the key to the left of 1 to return to the previous window in the current app. Use the same shortcut again to switch back.</p>
+        <figure class="illustration" data-showcase data-manual>
+          <div class="example-frame">
+            <a href="assets/keys.jpg" aria-label="Enlarge. Three Preview windows in the keyboard switcher, including a minimized window"><img src="assets/keys.jpg" width="1800" height="1125" loading="lazy" alt="Three Preview windows in the keyboard switcher, including a minimized window"></a>
+          <div class="motion-screen" id="clip-keyboard" hidden data-file="assets/examples.mp4" data-from="10.2" data-to="15.53">
+          <img class="motion-poster" src="assets/keys.jpg" alt="" loading="lazy">
+          <video preload="none" muted playsinline disablepictureinpicture aria-hidden="true"></video>
+          <div class="motion-time" aria-hidden="true"></div>
+          <button type="button" class="motion-toggle" aria-label="Play" hidden>
+            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path class="play-icon" d="M7.5 4.5 20 12 7.5 19.5Z"/><path class="pause-icon" d="M6 5h4v14H6zm8 0h4v14h-4z"/><path class="again-icon" fill="none" stroke="currentColor" stroke-width="2" d="M4.6 9a8 8 0 1 1 0 6M4 3v6h6"/></svg>
+          </button>
+          <span class="motion-error" role="status" hidden>Couldn’t play the clip.</span>
+        </div>
+          </div>
+          <div class="scene-choices inline-choices" hidden>
+            <button type="button" aria-pressed="false" aria-controls="clip-keyboard" data-from="10.2" data-to="15.53" data-summary="Hold ⌘ and tap the key to the left of 1. Minimized windows appear alongside the others. Release ⌘ on the photo you want.">Choose a window with the keyboard · 5s</button>
+            <button type="button" class="still-toggle" hidden>Show screenshot</button>
+          </div>
+          <figcaption>The Lofoten window is minimized. You can still select it.</figcaption>
+        </figure>
+        <dl class="guide-notes">
+          <div>
+            <dt>Pick from several windows</dt>
+            <dd>Hold ⌘ and keep tapping the same key. Shift reverses direction. You can use the arrow keys to select a window. Release ⌘ or press Return to switch. Esc cancels.</dd>
+          </div>
+          <div>
+            <dt>Change the shortcut</dt>
+            <dd>In Keyboard, turn on “Switch windows with keys”. Click the current shortcut and press the keys you want to use. The button next to it restores the default.</dd>
+          </div>
+          <div>
+            <dt>Switch apps</dt>
+            <dd>Choose ⌥Tab or ⌘Tab. With ⌥Tab, macOS still handles ⌘Tab. The system shortcuts also return when you pause or quit StageLeft.</dd>
+          </div>
+        </dl>
+        <a class="to-contents" href="#contents">All sections ↑</a>
+      </section>
+      <section id="layouts" aria-labelledby="heading-layouts">
+        <h2 id="heading-layouts">Preview layouts and window search</h2>
+        <p>Set different layouts, sizes and delays for Dock and keyboard previews. For example, use a strip over the Dock and a grid with the keyboard.</p>
+        <figure class="illustration" data-showcase data-manual>
+          <div class="example-frame">
+            <a href="assets/fan.jpg" aria-label="Enlarge. Three Preview windows spread out above the Dock"><img src="assets/fan.jpg" width="1800" height="1125" loading="lazy" alt="Three Preview windows spread out above the Dock"></a>
+          <div class="motion-screen" id="clip-layouts" hidden data-file="assets/examples.mp4" data-from="19.32" data-to="24.65">
+          <img class="motion-poster" src="assets/fan.jpg" alt="" loading="lazy">
+          <video preload="none" muted playsinline disablepictureinpicture aria-hidden="true"></video>
+          <div class="motion-time" aria-hidden="true"></div>
+          <button type="button" class="motion-toggle" aria-label="Play" hidden>
+            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path class="play-icon" d="M7.5 4.5 20 12 7.5 19.5Z"/><path class="pause-icon" d="M6 5h4v14H6zm8 0h4v14h-4z"/><path class="again-icon" fill="none" stroke="currentColor" stroke-width="2" d="M4.6 9a8 8 0 1 1 0 6M4 3v6h6"/></svg>
+          </button>
+          <span class="motion-error" role="status" hidden>Couldn’t play the clip.</span>
+        </div>
+          </div>
+          <div class="scene-choices inline-choices" hidden>
+            <button type="button" aria-pressed="false" aria-controls="clip-layouts" data-from="19.32" data-to="24.65" data-summary="Fan out three photos or search a list of twenty documents by name. StageLeft can choose a view based on how many windows you have.">Compare all five layouts · 5s</button>
+            <button type="button" class="still-toggle" hidden>Show screenshot</button>
+          </div>
+          <figcaption>A fan works well for a few windows. A longer list lets you search by title.</figcaption>
+        </figure>
+        <dl class="guide-notes">
+          <div>
+            <dt>Five layouts</dt>
+            <dd>Choose Strip, Fan, Grid, Stack or List. <a href="index.html#caption">Try each layout</a> with the same three photos on the home page.</dd>
+          </div>
+          <div>
+            <dt>Auto</dt>
+            <dd>One to three windows appear in a strip, four to eight in a grid and nine to sixteen in a compact grid. At 17 windows the picker switches to a searchable list.</dd>
+          </div>
+          <div>
+            <dt>Search by title</dt>
+            <dd>Click the magnifying glass in the list and type part of a window title. Select a result with the arrow keys and press Return.</dd>
+          </div>
+          <div>
+            <dt>Appearance</dt>
+            <dd>Set the theme, accent, opacity and animation. For the Dock you can also adjust how long previews stay open after the pointer leaves the icon.</dd>
+          </div>
+        </dl>
+        <a class="to-contents" href="#contents">All sections ↑</a>
+      </section>
       <section id="controls" aria-labelledby="heading-controls">
-        <h2 id="heading-controls">Close one document out of five</h2>
+        <h2 id="heading-controls">Window controls on thumbnails</h2>
         <p>Hover over a window card. The buttons you see depend on which actions the app supports.</p>
         <figure class="illustration" data-showcase data-manual>
           <div class="example-frame">
@@ -167,224 +382,9 @@
         </dl>
         <a class="to-contents" href="#contents">All sections ↑</a>
       </section>
-      <section id="keyboard" aria-labelledby="heading-keyboard">
-        <h2 id="heading-keyboard">Switch between windows of one app</h2>
-        <p>Tap <kbd>⌘</kbd> and the key to the left of <kbd>1</kbd> to return to the last window you used in the current app. Tap again to go back. It’s a quick way to compare two documents.</p>
-        <figure class="illustration" data-showcase data-manual>
-          <div class="example-frame">
-            <a href="assets/keys.jpg" aria-label="Enlarge. Three Preview windows in the keyboard switcher, including a minimized window"><img src="assets/keys.jpg" width="1800" height="1125" loading="lazy" alt="Three Preview windows in the keyboard switcher, including a minimized window"></a>
-          <div class="motion-screen" id="clip-keyboard" hidden data-file="assets/examples.mp4" data-from="10.2" data-to="15.53">
-          <img class="motion-poster" src="assets/keys.jpg" alt="" loading="lazy">
-          <video preload="none" muted playsinline disablepictureinpicture aria-hidden="true"></video>
-          <div class="motion-time" aria-hidden="true"></div>
-          <button type="button" class="motion-toggle" aria-label="Play" hidden>
-            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path class="play-icon" d="M7.5 4.5 20 12 7.5 19.5Z"/><path class="pause-icon" d="M6 5h4v14H6zm8 0h4v14h-4z"/><path class="again-icon" fill="none" stroke="currentColor" stroke-width="2" d="M4.6 9a8 8 0 1 1 0 6M4 3v6h6"/></svg>
-          </button>
-          <span class="motion-error" role="status" hidden>Couldn’t play the clip.</span>
-        </div>
-          </div>
-          <div class="scene-choices inline-choices" hidden>
-            <button type="button" aria-pressed="false" aria-controls="clip-keyboard" data-from="10.2" data-to="15.53" data-summary="Hold ⌘ and tap the key to the left of 1. Minimized windows appear alongside the others. Release ⌘ on the photo you want.">Choose a window with the keyboard · 5s</button>
-            <button type="button" class="still-toggle" hidden>Show screenshot</button>
-          </div>
-          <figcaption>The Lofoten window is minimized. You can still select it.</figcaption>
-        </figure>
-        <dl class="guide-notes">
-          <div>
-            <dt>Pick from several windows</dt>
-            <dd>Hold ⌘ and keep tapping the same key. Shift reverses direction. You can use the arrow keys to select a window. Release ⌘ or press Return to switch. Esc cancels.</dd>
-          </div>
-          <div>
-            <dt>Change the shortcut</dt>
-            <dd>In Keyboard, turn on “Switch windows with keys”. Click the current shortcut and press the keys you want to use. The button next to it restores the default.</dd>
-          </div>
-          <div>
-            <dt>Switch apps</dt>
-            <dd>Choose ⌥Tab or ⌘Tab. With ⌥Tab, macOS still handles ⌘Tab. The system shortcuts also return when you pause or quit StageLeft.</dd>
-          </div>
-        </dl>
-        <a class="to-contents" href="#contents">All sections ↑</a>
-      </section>
-      <section id="apps" aria-labelledby="heading-apps">
-        <h2 id="heading-apps">Go straight to a window in another app</h2>
-        <p>Open the app switcher and highlight Finder. Keep holding ⌥ or ⌘ and press ↓. Select a window with ← or →, then release the key to open it.</p>
-        <figure class="illustration">
-          <a href="assets/switch-apps.png" aria-label="Enlarge. Finder selected in the app switcher with three windows below"><img src="assets/switch-apps.png" width="1544" height="736" loading="lazy" alt="Finder selected in the app switcher with three windows below"></a>
-          <figcaption>Press ↓ to move from the app row to the selected app’s windows.</figcaption>
-        </figure>
-        <dl class="guide-notes">
-          <div>
-            <dt>Back to the app row</dt>
-            <dd>Press ↑ to return to the row of icons. Tab moves to the next app and Shift Tab goes back.</dd>
-          </div>
-          <div>
-            <dt>Only apps with windows</dt>
-            <dd>Still seeing Finder after you closed its last window? Turn on “Only apps with windows” in Keyboard. An app with a minimized window stays in the switcher.</dd>
-          </div>
-          <div>
-            <dt>Other desktops</dt>
-            <dd>Windows from other desktops can appear in the same list. When you select one, macOS switches desktops.</dd>
-          </div>
-        </dl>
-        <a class="to-contents" href="#contents">All sections ↑</a>
-      </section>
-      <section id="dock" aria-labelledby="heading-dock">
-        <h2 id="heading-dock">Choose what stays in your Dock</h2>
-        <p>Turn on App Dock in Settings to choose which icons stay after you close the last window. It hides the macOS Dock by default. Turn off “Hide the macOS Dock” to keep both.</p>
-        <figure class="illustration">
-          <a href="assets/app-dock.png" aria-label="Enlarge. App Dock settings with a sample row of icons and controls for groups"><img src="assets/app-dock.png" width="1580" height="1420" loading="lazy" alt="App Dock settings with a sample row of icons and controls for groups"></a>
-          <figcaption>Preview the panel in Settings as you adjust it.</figcaption>
-        </figure>
-        <dl class="guide-notes">
-          <div>
-            <dt>Start with your apps</dt>
-            <dd>In App Dock → Apps, add apps from the macOS Dock or pick them individually. Drag icons to reorder them. Right-click an app to pin it or remove it from the panel.</dd>
-          </div>
-          <div>
-            <dt>Hide apps with no windows</dt>
-            <dd>Turn on “Only apps with windows” in App Dock settings. An unpinned app disappears when you close its last window. Pinned apps stay in place.</dd>
-          </div>
-          <div>
-            <dt>Folders and files</dt>
-            <dd>Pin a project folder to browse it from App Dock or open it in Finder. You can also show Downloads and Trash.</dd>
-          </div>
-          <div>
-            <dt>The grid button</dt>
-            <dd>Auto opens Apsio when it’s installed. You can choose Apsio, the macOS Apps view or the Applications folder. Right-click the grid to open the panel menu.</dd>
-          </div>
-          <div>
-            <dt>Restore the macOS Dock</dt>
-            <dd>Turn off App Dock, pause StageLeft or quit. Your previous Dock settings return. The macOS Dock briefly restarts when StageLeft changes its visibility.</dd>
-          </div>
-        </dl>
-        <a class="to-contents" href="#contents">All sections ↑</a>
-      </section>
-      <section id="groups" aria-labelledby="heading-groups">
-        <h2 id="heading-groups">Group the apps for a project</h2>
-        <p>Hold ⌥ and drag one app onto another. Try a group with your editor, terminal and browser. Give the group a name and move it as a unit.</p>
-        <dl class="guide-notes">
-          <div>
-            <dt>Edit a group</dt>
-            <dd>Right-click the group to change its members. Move an app back to the panel or ungroup the whole set.</dd>
-          </div>
-          <div>
-            <dt>See all the windows</dt>
-            <dd>Enable “Group window previews” in App Dock → Actions. Hover over the group to see windows from every app in it. Put recent apps on the left or hide duplicate icons in the same settings.</dd>
-          </div>
-          <div>
-            <dt>Switch through the group</dt>
-            <dd>Turn on “Switch through group windows” in Keyboard. Hold ⌘ and tap the key to the left of 1. You’ll go through the current app’s windows first, followed by the other windows in the group.</dd>
-          </div>
-          <div>
-            <dt>Number keys</dt>
-            <dd>Enable Quick launch in App Dock → Actions. Numbers 1–9 follow the order of apps and groups on your main Dock, skipping Finder folders. Press again to cycle through windows.</dd>
-          </div>
-          <div>
-            <dt>Keep browser shortcuts</dt>
-            <dd>If you choose ⌘1–9, App Dock handles the numbers it uses. To keep ⌘1–9 for browser tabs, choose ⌃⌘1–9, ⌥⌘1–9 or ⌃⌥⌘1–9 for App Dock.</dd>
-          </div>
-        </dl>
-        <a class="to-contents" href="#contents">All sections ↑</a>
-      </section>
-      <section id="clicks" aria-labelledby="heading-clicks">
-        <h2 id="heading-clicks">Choose what a click does</h2>
-        <p>A click could minimize your single email window or show previews of ten browser windows. Set the default in App Dock → Actions and add rules for individual apps.</p>
-        <dl class="guide-notes">
-          <div>
-            <dt>Cycle windows</dt>
-            <dd>Click once to return to the app. Each click after that moves to the next window.</dd>
-          </div>
-          <div>
-            <dt>Focus or preview</dt>
-            <dd>One window comes forward right away. For several windows you’ll see a picker. “Minimize or preview” also lets you minimize a single window.</dd>
-          </div>
-          <div>
-            <dt>Middle click</dt>
-            <dd>Choose a window, reveal the app in Finder or hide and show the app. You can turn the action off.</dd>
-          </div>
-          <div>
-            <dt>Scroll through windows</dt>
-            <dd>Turn this on and scroll over the app icon with the mouse wheel or two fingers on a trackpad.</dd>
-          </div>
-        </dl>
-        <a class="to-contents" href="#contents">All sections ↑</a>
-      </section>
-      <section id="screens" aria-labelledby="heading-screens">
-        <h2 id="heading-screens">When App Dock appears</h2>
-        <p>Place App Dock on the left, right or bottom edge. Adjust alignment, distance from the edge and the delay before it appears. You can show it on every display.</p>
-        <dl class="guide-notes">
-          <div>
-            <dt>Always</dt>
-            <dd>The panel stays visible on your desktop. On a second display with a full-screen app, it stays hidden until you move the pointer to the edge.</dd>
-          </div>
-          <div>
-            <dt>Smart</dt>
-            <dd>App Dock hides if it overlaps the active window. Move the pointer to the screen edge to bring it back.</dd>
-          </div>
-          <div>
-            <dt>At edge</dt>
-            <dd>App Dock appears when the pointer reaches the edge you chose.</dd>
-          </div>
-          <div>
-            <dt>Leave room for App Dock</dt>
-            <dd>In Always mode you can reserve space for App Dock. Double-click a window’s title bar to fill the desktop while keeping App Dock and the visible Stage Manager strip in view.</dd>
-          </div>
-          <div>
-            <dt>Icon appearance</dt>
-            <dd>In App Dock → Style, try glass, a matte background or tiles. Show a window count as dots or a number, or use a simple line. Try the lift and wave effects on hover.</dd>
-          </div>
-          <div>
-            <dt>When an app needs attention</dt>
-            <dd>An exclamation mark appears on the icon so you can spot a request even when the macOS Dock is hidden.</dd>
-          </div>
-        </dl>
-        <a class="to-contents" href="#contents">All sections ↑</a>
-      </section>
-      <section id="layouts" aria-labelledby="heading-layouts">
-        <h2 id="heading-layouts">A fan for three windows, search for twenty</h2>
-        <p>Set different layouts, sizes and delays for Dock and keyboard previews. For example, use a strip over the Dock and a grid with the keyboard.</p>
-        <figure class="illustration" data-showcase data-manual>
-          <div class="example-frame">
-            <a href="assets/fan.jpg" aria-label="Enlarge. Three Preview windows spread out above the Dock"><img src="assets/fan.jpg" width="1800" height="1125" loading="lazy" alt="Three Preview windows spread out above the Dock"></a>
-          <div class="motion-screen" id="clip-layouts" hidden data-file="assets/examples.mp4" data-from="19.32" data-to="24.65">
-          <img class="motion-poster" src="assets/fan.jpg" alt="" loading="lazy">
-          <video preload="none" muted playsinline disablepictureinpicture aria-hidden="true"></video>
-          <div class="motion-time" aria-hidden="true"></div>
-          <button type="button" class="motion-toggle" aria-label="Play" hidden>
-            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path class="play-icon" d="M7.5 4.5 20 12 7.5 19.5Z"/><path class="pause-icon" d="M6 5h4v14H6zm8 0h4v14h-4z"/><path class="again-icon" fill="none" stroke="currentColor" stroke-width="2" d="M4.6 9a8 8 0 1 1 0 6M4 3v6h6"/></svg>
-          </button>
-          <span class="motion-error" role="status" hidden>Couldn’t play the clip.</span>
-        </div>
-          </div>
-          <div class="scene-choices inline-choices" hidden>
-            <button type="button" aria-pressed="false" aria-controls="clip-layouts" data-from="19.32" data-to="24.65" data-summary="Fan out three photos or search a list of twenty documents by name. StageLeft can choose a view based on how many windows you have.">Compare all five layouts · 5s</button>
-            <button type="button" class="still-toggle" hidden>Show screenshot</button>
-          </div>
-          <figcaption>A fan works well for a few windows. A longer list lets you search by title.</figcaption>
-        </figure>
-        <dl class="guide-notes">
-          <div>
-            <dt>Five layouts</dt>
-            <dd>Choose Strip, Fan, Grid, Stack or List. <a href="index.html#caption">Try each layout</a> with the same three photos on the home page.</dd>
-          </div>
-          <div>
-            <dt>Auto</dt>
-            <dd>One to three windows appear in a strip, four to eight in a grid and nine to sixteen in a compact grid. At 17 windows the picker switches to a searchable list.</dd>
-          </div>
-          <div>
-            <dt>Search by title</dt>
-            <dd>Click the magnifying glass in the list and type part of a window title. Select a result with the arrow keys and press Return.</dd>
-          </div>
-          <div>
-            <dt>Appearance</dt>
-            <dd>Set the theme, accent, opacity and animation. For the Dock you can also adjust how long previews stay open after the pointer leaves the icon.</dd>
-          </div>
-        </dl>
-        <a class="to-contents" href="#contents">All sections ↑</a>
-      </section>
       <section id="privacy" aria-labelledby="heading-privacy">
-        <h2 id="heading-privacy">What appears in a preview</h2>
-        <p>Keep Mail in your switcher without showing the contents of your email. Each app can have its own rules.</p>
+        <h2 id="heading-privacy">Snapshots and macOS permissions</h2>
+        <p>Hide window contents for specific apps or exclude them from StageLeft entirely. For example, you can show just the window titles for Mail.</p>
         <dl class="guide-notes">
           <div>
             <dt>Titles or numbers only</dt>
@@ -410,7 +410,7 @@
         <a class="to-contents" href="#contents">All sections ↑</a>
       </section>
       <section id="settings" aria-labelledby="heading-settings">
-        <h2 id="heading-settings">Find your settings again</h2>
+        <h2 id="heading-settings">Settings and updates</h2>
         <p>Click StageLeft in the menu bar. If you hid the icon, open StageLeft again from Applications.</p>
         <dl class="guide-notes">
           <div>

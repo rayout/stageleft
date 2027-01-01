@@ -128,7 +128,7 @@ zoom.addEventListener('click', event => {
   full.alt = shot.alt;
   viewer.showModal();
 });
-for (const example of document.querySelectorAll('#key-shot, #dock-shot, #filter-shot')) {
+for (const example of document.querySelectorAll('#key-shot, #dock-shot, #filter-shot, .workspace a')) {
   example.addEventListener('click', event => {
     if (!plainClick(event) || !viewer.showModal) return;
     event.preventDefault();

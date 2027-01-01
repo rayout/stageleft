@@ -640,3 +640,117 @@ html .guide-heading .lead { max-width: 62ch; margin: 0; text-align: left }
   body:not(.guide-page) header nav { gap: 9px }
   body:not(.guide-page) header nav > a.feature-link { font-size: .85rem }
 }
+
+/* The switcher and the App Dock sample share the same illustrated desktop. */
+.hero .intro { padding-bottom: 48px; min-width: 0 }
+.hero .lead { max-width: 24em }
+.workspace {
+  isolation: isolate; position: relative; aspect-ratio: 8/5; overflow: hidden;
+  border-radius: clamp(14px, 1.7vw, 26px);
+  background: radial-gradient(ellipse at 71% 83%, #ffd39e, transparent 34%),
+              radial-gradient(ellipse at 8% 0%, #353865, transparent 68%),
+              linear-gradient(153deg, #57538c, #e99493 61%, #695982);
+  box-shadow: 0 42px 90px -24px #000b, 0 7px 25px #0003;
+}
+.workspace::after { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 1px solid #ffffff36; pointer-events: none }
+.horizon { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1 }
+.workspace a { display: block; position: absolute; cursor: zoom-in; box-shadow: 0 12px 40px #09071880 }
+.switcher-hero { top: 9%; width: 85%; left: 7.5%; border-radius: 2.45% / 5.1% }
+.switcher-hero img { width: 100% }
+/* Frame the 932 × 146 px sample in both localized 1580 × 1420 settings images. */
+.dock-hero { bottom: 4.5%; left: 19%; width: 62%; aspect-ratio: 932/146; overflow: hidden; border-radius: 5.8% / 37% }
+.dock-hero img { position: absolute; max-width: none; width: 169.528%; left: -54.72%; top: -256.85% }
+.areas { display: flex; align-items: center; justify-content: center; gap: clamp(17px, 2.4vw, 42px); flex-wrap: wrap }
+.areas a { font-size: clamp(.85rem, 1.09vw, 1.025rem); padding: 8px 0; color: #efeff0; font-weight: 530; letter-spacing: -.015em }
+.areas a:hover, .areas span { color: var(--lime) }
+.areas span { margin-left: .25em }
+.preview-gallery { grid-template-columns: minmax(0, .83fr) minmax(0, 1.37fr); gap: 7% }
+.preview-gallery .tour { width: 100% }
+#shortcuts .keys { min-width: 0 }
+#shortcuts dd { white-space: nowrap; flex-wrap: nowrap }
+#shortcuts #key-shot { margin-top: 20px }
+#viewer img[src$="/switch-apps.png"] { width: min(94vw, 177vh, 1544px); width: min(94vw, 177dvh, 1544px) }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes reveal-window { from { opacity: 0; transform: translateY(8px) scale(.97) } }
+  @keyframes reveal-icons { from { opacity: 0; transform: translateY(75%) } }
+  .dock-hero { animation: reveal-icons .4s ease-out }
+  .switcher-hero { animation: reveal-window .38s .16s ease-out backwards }
+  .workspace img { transition: filter .2s ease-out }
+  .workspace a:hover img { filter: brightness(1.09) }
+}
+@media (max-width: 965px) {
+  .hero .intro { padding-bottom: 35px }
+  .hero .lead { max-width: 31rem }
+  .preview-gallery { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 5% }
+}
+@media (min-width: 741px) and (max-width: 965px) and (orientation: landscape) {
+  html .hero h1, html:lang(ru) .hero h1 { font-size: 6.24vw }
+  .areas { gap: 12px }
+  .areas a { font-size: .79rem }
+}
+@media (max-width: 815px) {
+  .preview-gallery { grid-template-columns: minmax(0, 1fr); gap: 28px }
+  .preview-gallery p:not(.eyebrow) { max-width: 60ch }
+}
+@media (max-width: 555px) {
+  .hero .intro { padding-bottom: 27px }
+  .areas { gap: 10px 15px; margin-top: 12px }
+  .areas a { font-size: .82rem }
+  .areas span { margin-left: 0 }
+  #shortcuts .keys kbd { min-width: 24px; padding-inline: 5px; font-size: .84rem }
+}
+@media (max-width: 430px) {
+  .areas { justify-content: space-around; gap: 6px }
+  .areas a { font-size: clamp(.72rem, 3.14vw, .81rem) }
+  .areas span { display: none }
+}
+
+/* A short product name leaves the description free to wrap at each width. */
+.product header { justify-content: flex-start; gap: clamp(18px, 3.2vw, 46px) }
+.product header nav { flex: 1; min-width: 0 }
+.product header .languages { margin-left: auto }
+.product header .brand { flex: 0 0 auto }
+.product .intro { min-width: 0 }
+html .product .hero h1 {
+  margin: clamp(14px, 1.4vw, 21px) 0 clamp(20px, 2vw, 29px);
+  font: 645 clamp(56px, 6.35vw, 95px)/1.045 var(--font); letter-spacing: -.034em;
+}
+.product .hero .eyebrow {
+  text-transform: none; font: 570 clamp(.925rem, 1.15vw, 1.125rem)/1.4 var(--font);
+  letter-spacing: -.015em; gap: 8px;
+}
+.product .intro .lead { max-width: 24em; font-size: clamp(17px, 1.34vw, 20px); line-height: 1.48; letter-spacing: -.012em }
+.product .intro .lead + .lead { margin-top: .8em }
+.product .intro h1 + .lead { color: #e1e1e4 }
+.product .intro .version { line-height: 1.55 }
+.product .intro .version span { margin-inline: .14em }
+.guide-heading em { font: inherit; letter-spacing: inherit }
+@media (max-width: 380px) {
+  .guide-page header .brand { gap: 3px; font-size: 1.05rem }
+  .guide-page header .brand img { width: 33px }
+  .guide-page header nav { gap: 7px }
+  .guide-page header .repo { padding-inline: 8px }
+}
+.guide-heading .eyebrow { text-transform: none; font: 550 1rem/1.4 var(--font); letter-spacing: -.01em }
+.product main h2:not(.eyebrow) { font-weight: 575; letter-spacing: -.047em; word-spacing: .035em }
+@media (min-width: 741px) and (max-width: 965px) and (orientation: landscape) {
+  .product .intro .lead { font-size: 1rem }
+  .product .intro .version { font-size: .76rem }
+}
+@media (max-width: 740px), (max-width: 965px) and (orientation: portrait) {
+  html .product .hero h1 { font-size: clamp(47px, 13.4vw, 78px); margin-block: 10px 21px }
+  .product .intro .lead { max-width: 29rem; text-wrap: balance }
+  .product .hero .eyebrow { display: flex }
+  .product .intro { padding-bottom: 32px }
+}
+@media (max-width: 555px) {
+  .product header { gap: 15px }
+  .product .intro .lead { font-size: 1rem; line-height: 1.44; max-width: 24em }
+  .product .hero { padding-top: 12px }
+  .product .intro .version { font-size: .765rem }
+}
+@media (max-width: 365px) {
+  .product .intro .lead { font-size: .95rem }
+  .product .actions { margin-top: 20px }
+  .product .intro .version { font-size: .72rem }
+}
