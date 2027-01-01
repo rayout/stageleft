@@ -4,23 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101012">
-  <title>StageLeft — Переключение окон на Mac</title>
-  <meta name="description" content="Наведите на значок в Dock, чтобы увидеть окна приложения. Задержите указатель на миниатюре и выберите нужное окно одним щелчком.">
+  <title>StageLeft — превью и переключение окон на Mac</title>
+  <meta name="description" content="Превью окон в Dock, переключение с клавиатуры и панель приложений для Mac. Выбирайте окна на разных рабочих столах и в группах «Постановщика».">
   <link rel="canonical" href="https://rayout.github.io/stageleft/ru/">
   <link rel="alternate" hreflang="en" href="https://rayout.github.io/stageleft/">
   <link rel="alternate" hreflang="ru" href="https://rayout.github.io/stageleft/ru/">
   <link rel="alternate" hreflang="x-default" href="https://rayout.github.io/stageleft/">
   <link rel="icon" href="../assets/stageleft.png" type="image/png">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="StageLeft — Сразу в нужное окно.">
-  <meta property="og:description" content="Наведите на значок в Dock, чтобы увидеть окна приложения. Задержите указатель на миниатюре и выберите нужное окно одним щелчком.">
+  <meta property="og:title" content="StageLeft — превью и переключение окон на Mac">
+  <meta property="og:description" content="Превью окон в Dock, переключение с клавиатуры и панель приложений для Mac. Выбирайте окна на разных рабочих столах и в группах «Постановщика».">
   <meta property="og:image" content="https://rayout.github.io/stageleft/ru/assets/cover.jpg">
   <meta property="og:image:alt" content="Три окна «Просмотра» в ленте над значком Dock.">
   <meta property="og:url" content="https://rayout.github.io/stageleft/ru/">
   <meta name="twitter:card" content="summary_large_image">
-  <script src="../language.js"></script>
-  <link rel="stylesheet" href="../styles.css?v=036-stageterm">
+  <script src="../language.js?v=examples"></script>
+  <link rel="stylesheet" href="../styles.css?v=examples">
   <script defer src="../site.js?v=036"></script>
+  <script defer src="../motion.js?v=1"></script>
 </head>
 <body id="top">
 <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -39,7 +40,8 @@
 <header class="wrap">
   <a class="brand" href="#top" aria-label="StageLeft, в начало"><img src="../assets/stageleft.png" width="50" height="50" alt="">StageLeft</a>
   <nav aria-label="Навигация">
-    <a href="#shortcuts">Клавиши</a>
+    <a class="feature-link" href="features.html"><span>Возможности</span><span class="short-feature">Функции</span></a>
+    <a class="shortcuts-link" href="#shortcuts">Клавиши</a>
     <a href="#faq">Вопросы</a>
     <div class="languages" role="group" aria-label="Язык">
       <a lang="en" hreflang="en" href="../index.html?lang=en" aria-label="English">EN</a>
@@ -52,8 +54,8 @@
   <section class="hero wrap" aria-labelledby="headline">
     <div class="intro">
       <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Переключатель окон для Mac</p>
-      <h1 id="headline">Сразу в<br><em>нужное окно.</em></h1>
-      <p class="lead">Наведите на значок в Dock. Задержите указатель на миниатюре, чтобы рассмотреть окно крупнее. Щёлкните, чтобы перейти в него.</p>
+      <h1 id="headline">Превью<br><em>окон в Dock</em></h1>
+      <p class="lead">У браузера пять окон, а значок в Dock один. Наведите на него и щёлкните по нужной миниатюре. StageLeft найдёт окно и на другом рабочем столе, и в другой группе «Постановщика».</p>
       <div class="actions">
         <a class="cta" href="#get"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>Скачать</a>
         <a class="watch" id="watch" href="assets/stageleft-film.mp4" aria-haspopup="dialog" aria-label="Посмотреть ролик о StageLeft, 32 секунды">
@@ -85,23 +87,84 @@
       </div>
       <figcaption>
         <div class="views" role="group" aria-label="Виды панели">
-          <a href="assets/previews.jpg" data-alt="Три окна «Просмотра» в ленте над значком Dock." data-caption="Попробуйте навести на миниатюру или нажать на неё." aria-current="true"><svg class="icon" aria-hidden="true"><use href="#strip"/></svg>Лента</a>
-          <a href="assets/fan.jpg" data-alt="Окна с видами Амальфи, Киото и Лофотен раскрыты веером." data-caption="Веер помогает рассмотреть соседние окна."><svg class="icon" aria-hidden="true"><use href="#fan"/></svg>Веер</a>
-          <a href="assets/grid.jpg" data-alt="Три миниатюры в светлой сетке." data-caption="В сетке удобно сравнить сразу несколько окон."><svg class="icon" aria-hidden="true"><use href="#grid"/></svg>Сетка</a>
-          <a href="assets/stack.jpg" data-alt="Окно «Киото» наверху стопки из трёх окон." data-caption="В стопке видно одно окно крупно, остальные остаются за ним."><svg class="icon" aria-hidden="true"><use href="#stack"/></svg>Стопка</a>
-          <a href="assets/list.jpg" data-alt="Список заголовков трёх окон. Последнее окно свёрнуто." data-caption="Для списка из одних заголовков доступ к записи экрана не нужен."><svg class="icon" aria-hidden="true"><use href="#list"/></svg>Список</a>
+          <a href="assets/previews.jpg" data-alt="Три окна «Просмотра» в ленте над значком Dock." data-caption="Наведите на Киото, чтобы рассмотреть снимок. Нажмите, чтобы открыть окно." aria-current="true"><svg class="icon" aria-hidden="true"><use href="#strip"/></svg>Лента</a>
+          <a href="assets/fan.jpg" data-alt="Окна с видами Амальфи, Киото и Лофотен раскрыты веером." data-caption="Миниатюры раскрываются веером над значком приложения."><svg class="icon" aria-hidden="true"><use href="#fan"/></svg>Веер</a>
+          <a href="assets/grid.jpg" data-alt="Три миниатюры в светлой сетке." data-caption="В сетке все три снимка видны целиком."><svg class="icon" aria-hidden="true"><use href="#grid"/></svg>Сетка</a>
+          <a href="assets/stack.jpg" data-alt="Окно «Киото» наверху стопки из трёх окон." data-caption="Снимок Киото лежит сверху. За ним ещё два окна."><svg class="icon" aria-hidden="true"><use href="#stack"/></svg>Стопка</a>
+          <a href="assets/list.jpg" data-alt="Список заголовков трёх окон. Последнее окно свёрнуто." data-caption="Для списка названий доступ к записи экрана не нужен."><svg class="icon" aria-hidden="true"><use href="#list"/></svg>Список</a>
         </div>
-        <p id="caption" aria-live="polite">Попробуйте навести на миниатюру или нажать на неё.</p>
+        <p id="caption" aria-live="polite">Наведите на Киото, чтобы рассмотреть снимок. Нажмите, чтобы открыть окно.</p>
       </figcaption>
     </figure>
+  </section>
+  <section class="feature-overview wrap" aria-labelledby="features-title">
+    <div class="feature-heading">
+      <h2 class="eyebrow" id="features-title"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Возможности StageLeft</h2>
+      <a class="text-link" href="features.html">Все возможности <span aria-hidden="true">→</span></a>
+    </div>
+    <div class="motion-story" data-showcase>
+      <div class="scene-info" aria-live="polite">
+          <div class="scene-copy" id="example-0">
+            <h3>Три окна за одним значком</h3>
+            <p>Наведите на «Просмотр», чтобы увидеть все три снимка. Задержитесь на Киото, и фотография займёт почти весь экран. Щёлкните, чтобы открыть её.</p>
+            <a href="features.html#peek">Как устроены превью <span aria-hidden="true">→</span></a>
+          </div>
+          <div class="scene-copy" id="example-1" hidden>
+            <h3>Вернуться к свёрнутому окну</h3>
+            <p>Удерживайте ⌘ и нажимайте клавишу слева от 1. В ленте есть и свёрнутые окна. Отпустите ⌘, когда нужный снимок окажется в рамке.</p>
+            <a href="features.html#keyboard">Переключение с клавиатуры <span aria-hidden="true">→</span></a>
+          </div>
+          <div class="scene-copy" id="example-2" hidden>
+            <h3>Закрыть только один снимок</h3>
+            <p>На миниатюре есть крестик. Нажмите на него, чтобы закрыть снимок и оставить два других окна открытыми.</p>
+            <a href="features.html#controls">Кнопки на миниатюре <span aria-hidden="true">→</span></a>
+          </div>
+          <div class="scene-copy" id="example-3" hidden>
+            <h3>Как расположить окна</h3>
+            <p>Три фотографии удобно разложить веером. Двадцать документов проще найти по названию. StageLeft может выбирать вид по числу окон.</p>
+            <a href="features.html#layouts">Все пять видов <span aria-hidden="true">→</span></a>
+          </div>
+      </div>
+      <div class="scene-player">
+        <div class="motion-screen" data-file="assets/examples.mp4" data-from="0.4" data-to="9.25">
+          <img class="motion-poster" src="assets/previews.jpg" alt="" loading="lazy">
+          <video preload="none" muted playsinline disablepictureinpicture aria-hidden="true"></video>
+          <div class="motion-time" aria-hidden="true"></div>
+          <button type="button" class="motion-toggle" aria-label="Воспроизвести" hidden>
+            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path class="play-icon" d="M7.5 4.5 20 12 7.5 19.5Z"/><path class="pause-icon" d="M6 5h4v14H6zm8 0h4v14h-4z"/><path class="again-icon" fill="none" stroke="currentColor" stroke-width="2" d="M4.6 9a8 8 0 1 1 0 6M4 3v6h6"/></svg>
+          </button>
+          <span class="motion-error" role="status" hidden>Не удалось воспроизвести.</span>
+        </div>
+        <div class="scene-choices" role="group" aria-label="Примеры в StageLeft" hidden>
+            <button type="button" data-from="0.4" data-to="9.25" data-poster="assets/previews.jpg" aria-controls="example-0" aria-pressed="true">Наведение</button>
+            <button type="button" data-from="10.2" data-to="15.53" data-poster="assets/keys.jpg" aria-controls="example-1" aria-pressed="false">Клавиши</button>
+            <button type="button" data-from="16.12" data-to="18.79" data-poster="assets/previews.jpg" aria-controls="example-2" aria-pressed="false">Закрытие</button>
+            <button type="button" data-from="19.32" data-to="24.65" data-poster="assets/fan.jpg" aria-controls="example-3" aria-pressed="false">Виды</button>
+        </div>
+      </div>
+    </div>
+    <div class="highlights">
+      <div>
+        <h3><a href="features.html#apps">От приложения к окну</a></h3>
+        <p>Удерживайте ⌘ в переключателе программ и нажмите ↓. Появятся окна выбранного приложения. Отпустите ⌘ на нужном.</p>
+      </div>
+      <div>
+        <h3><a href="features.html#drag">Перетащить файл</a></h3>
+        <p>Перетащите файл из Finder к значку Почты. Задержите его над миниатюрой черновика и отпустите в письме, когда оно откроется.</p>
+      </div>
+      <div>
+        <h3><a href="features.html#dock">Собрать свой Dock</a></h3>
+        <p>Закрепите приложения и папки, сгруппируйте значки и выберите, что делает щелчок по каждому из них. Панель StageLeft можно включить вместо Dock macOS.</p>
+      </div>
+    </div>
   </section>
   <section id="whats-new" class="pair wrap feature" aria-labelledby="release-title">
     <div>
       <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> StageLeft 0.3.6</p>
       <h2 id="release-title">Что нового</h2>
-      <p>В разделе «Настройки → Клавиатура» включите «<strong>Только приложения с окнами</strong>», чтобы ⌘Tab и ⌥Tab пропускали приложения без открытых окон. Свёрнутые окна тоже учитываются.</p>
-      <p>Панель StageLeft быстрее появляется при смене рабочего стола. В режиме «Всегда» двойной щелчок по заголовку окна оставляет место для панели и «Постановщика».</p>
-      <p>Убрали задержки при переключении окон через ⌘&nbsp;+&nbsp;&#96; и снизили расход памяти на превью.</p>
+      <p>Теперь из ⌘Tab и ⌥Tab можно убрать программы без открытых окон. В настройках клавиатуры включите «<strong>Только приложения с окнами</strong>». Программы со свёрнутыми окнами останутся в списке.</p>
+      <p>При смене рабочего стола панель появляется быстрее. Если выбран режим «Всегда», дважды щёлкните по заголовку окна. Оно развернётся так, чтобы осталось место для панели и «Постановщика».</p>
+      <p>Переключение по ⌘&nbsp;+&nbsp;&#96; стало быстрее, а миниатюры занимают меньше памяти.</p>
     </div>
     <a class="window" id="filter-shot" href="assets/keyboard-filter.png" aria-haspopup="dialog" aria-label="Увеличить настройки клавиатуры">
       <img src="assets/keyboard-filter.png" width="1740" height="1374" loading="lazy" alt="В настройках клавиатуры включено «Только приложения с окнами».">
@@ -110,11 +173,11 @@
   </section>
   <section id="app-dock" class="pair wrap feature" aria-labelledby="dock-title">
     <div>
-      <h2 id="dock-title">Панель StageLeft</h2>
-      <p>В разделе «<strong>Панель → Действия</strong>» можно включить превью групп, поставить недавние приложения первыми и убрать дубли значков.</p>
-      <p>В разделе «Клавиатура» включите «Переключать окна всей группы». Удерживайте ⌘ и нажимайте клавишу слева от 1. Сначала идут окна текущего приложения, затем остальные окна группы.</p>
-      <p>Теперь приложения можно запускать по <strong>⌘1–9</strong>. Панель показывает, когда приложение требует внимания, и больше не появляется поверх полноэкранного окна на втором мониторе.</p>
-      <p>Если у вас установлена <a href="https://rayout.github.io/apsio/ru/">Apsio</a>, нажмите на сетку, чтобы открыть её.</p>
+      <h2 id="dock-title">Окна всей группы</h2>
+      <p>Удерживайте ⌥ и перетащите значок редактора на значок браузера. Теперь они в одной группе на панели StageLeft.</p>
+      <p>В разделе «<strong>Панель → Действия</strong>» включите «Превью окон группы». Наведите на группу, чтобы увидеть окна обеих программ.</p>
+      <p>Если включить «Переключать окна всей группы», сочетание ⌘&nbsp;+&nbsp;&#96; сначала переберёт окна текущего приложения, затем остальные окна группы.</p>
+      <p>Кнопка с сеткой открывает <a href="https://rayout.github.io/apsio/ru/">Apsio</a>, если вы её установили.</p>
     </div>
     <a class="window" id="dock-shot" href="assets/app-dock.png" aria-haspopup="dialog" aria-label="Увеличить снимок настроек панели">
       <img src="assets/app-dock.png" width="1580" height="1420" loading="lazy" alt="Настройки превью, порядка и отдельных значков приложений в группах StageLeft.">
@@ -124,14 +187,14 @@
   <section id="shortcuts" class="pair wrap">
     <div>
       <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Клавиатура</p>
-      <h2>Вернитесь в предыдущее окно</h2>
-      <p>Включите «Клавиатуру» в StageLeft. Коротко нажмите ⌘ и клавишу слева от 1. Чтобы выбрать другое окно той же программы, удерживайте ⌘.</p>
+      <h2>Как вернуться к предыдущему окну</h2>
+      <p>Включите переключение с клавиатуры. Нажмите ⌘ и клавишу слева от 1, чтобы вернуться в предыдущее окно этой программы. Чтобы перебрать остальные окна, удерживайте ⌘ и нажимайте ту же клавишу.</p>
       <a href="assets/keys.jpg" id="key-shot" aria-haspopup="dialog" class="text-link" data-alt="Клавиатурный переключатель со свёрнутым окном.">Посмотреть пример <svg class="icon" aria-hidden="true"><use href="#expand"/></svg></a>
     </div>
     <dl class="keys">
       <div><dt>Предыдущее окно</dt><dd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
       <div><dt>Выбрать приложение</dt><dd><kbd>⌥</kbd> / <kbd>⌘</kbd><kbd>Tab</kbd></dd></div>
-      <div><dt>Шаг назад</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
+      <div><dt>В обратную сторону</dt><dd><kbd>⇧</kbd><kbd>⌘</kbd><kbd>&#96;</kbd></dd></div>
       <div><dt>Выбрать соседнее</dt><dd><kbd>←</kbd><kbd>→</kbd></dd></div>
       <div><dt>Перейти в окно</dt><dd><kbd>Return</kbd></dd></div>
       <div><dt>Отменить</dt><dd><kbd>Esc</kbd></dd></div>
@@ -142,7 +205,7 @@
       <div>
         <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Предварительная версия 0.3.6</p>
         <h2>Скачать StageLeft</h2>
-        <p>Для macOS Sonoma 14 и новее.<br>Одна сборка для Apple silicon и Intel.</p>
+        <p>Для Mac с чипом Apple или процессором Intel.<br>Нужна macOS 14 или новее.</p>
         <div class="formats">
           <a class="cta" href="https://github.com/rayout/stageleft/releases/download/v0.3.6/StageLeft-0.3.6-universal.dmg"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>Скачать DMG</a>
           <a class="text-link" href="https://github.com/rayout/stageleft/releases/download/v0.3.6/StageLeft-0.3.6-universal.zip"><svg class="icon" aria-hidden="true"><use href="#down"/></svg>ZIP</a>
@@ -150,61 +213,61 @@
       </div>
       <div class="steps">
         <h3>Установка</h3>
-        <p>Откройте DMG, перенесите StageLeft в «Программы» и извлеките образ. При первом запуске выберите Dock, клавиатуру или оба способа.</p>
-        <p>У StageLeft собственный сертификат подписи. Приложение не прошло нотариальную проверку Apple. После обновления macOS может заблокировать запуск или повторно запросить доступ.</p>
+        <p>Откройте DMG и перетащите StageLeft в «Программы». При первом запуске выберите Dock, клавиатуру или оба способа переключения.</p>
+        <p>Для миниатюр macOS попросит доступ к записи экрана. Если вам хватает названий окон, выберите «Только названия».</p>
         <a class="text-link" href="https://github.com/rayout/stageleft/blob/main/README.ru.md#сборка-из-исходников">Собрать из исходников <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
       </div>
     </div>
   </section>
   <section id="faq" class="pair wrap">
     <div>
-      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> Вопросы</p>
+      <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#star"/></svg> О StageLeft</p>
       <h2>Частые вопросы</h2>
     </div>
     <div class="questions">
       <details>
-        <summary>Панель StageLeft</summary>
-        <p>Панель StageLeft теперь по умолчанию скрывает Dock macOS. Чтобы оставить обе панели, откройте «<strong>Настройки → Панель → Основное</strong>» и выключите «Скрывать Dock macOS».</p>
-        <p>Чтобы применить изменение, Dock ненадолго перезапустится. При отключении панели, паузе или выходе из StageLeft вернутся прежние настройки.</p>
-        <p>Щёлкните правой кнопкой по сетке, чтобы выбрать режим видимости. В полноэкранном режиме панель снова появляется, когда вы подводите указатель к краю экрана.</p>
+        <summary>Можно оставить обычный Dock?</summary>
+        <p>Да. Панель StageLeft по умолчанию скрывает системный Dock. Чтобы видеть обе панели, откройте «<strong>Настройки → Панель → Основное</strong>» и выключите «Скрывать Dock macOS».</p>
+        <p>Dock на секунду перезапустится. Прежние настройки вернутся, если выключить панель, приостановить StageLeft или выйти из приложения.</p>
+        <p>Нажмите правой кнопкой на сетку, чтобы выбрать, когда показывать панель. Если на втором мониторе открыто полноэкранное приложение, панель останется скрытой, пока вы не подведёте указатель к краю экрана.</p>
       </details>
       <details>
-        <summary>Что происходит при наведении на миниатюру?</summary>
-        <p>Задержите указатель на 0,4 секунды. Если доступен чёткий снимок, StageLeft покажет его на приглушённом фоне. Маленькая картинка останется в карточке. Уведите указатель, чтобы вернуться. Фокус останется на прежнем окне. «Крупный просмотр» можно выключить отдельно для Dock и клавиатуры.</p>
+        <summary>Как рассмотреть окно, не переходя в него?</summary>
+        <p>Задержите указатель на миниатюре на 0,4 секунды. Если снимок достаточно чёткий, он увеличится, а фон потемнеет. Отведите указатель, чтобы вернуться. В настройках «Крупный просмотр» можно выключить отдельно для Dock и клавиатуры.</p>
       </details>
       <details>
-        <summary>Какие разрешения нужны?</summary>
-        <p>Нажмите «Настроить доступ…». Разрешите управлять окнами нужных приложений через Универсальный доступ. Системный Dock нужен в списке только для превью на нём. При первом запуске выберите «Только названия», чтобы переключать окна без доступа к записи экрана. Для миниатюр разрешите запись экрана.</p>
+        <summary>Зачем StageLeft доступ к управлению Mac?</summary>
+        <p>Через «Универсальный доступ» StageLeft узнаёт, какие окна открыты, переключает и закрывает их. Нажмите «Настроить доступ…» и выберите нужные приложения. Добавьте Dock, если хотите видеть миниатюры над его значками.</p>
       </details>
       <details>
-        <summary>Работает ли это с «Постановщиком»?</summary>
-        <p>Да. StageLeft показывает доступные окна приложения, в том числе из других групп. Отключать «Постановщик» не нужно. Нажмите на карточку, чтобы перейти в окно. Как расположить группу, решает macOS.</p>
+        <summary>А если окна в разных группах «Постановщика»?</summary>
+        <p>Оставьте «Постановщик» включённым. StageLeft покажет доступные окна из разных групп. Щёлкните по нужному, и macOS откроет его группу.</p>
       </details>
       <details>
-        <summary>Почему иногда виден только значок?</summary>
-        <p>Для свёрнутого или скрытого окна macOS может вернуть пустой или маленький кадр. Если изображение недоступно, окно по-прежнему можно выбрать по названию. При выборе свёрнутого окна StageLeft попытается его развернуть.</p>
+        <summary>Почему вместо миниатюры иногда виден значок?</summary>
+        <p>Иногда macOS возвращает пустой или слишком маленький снимок скрытого окна. Его по-прежнему можно выбрать по названию. Для таких окон пригодится <a href="features.html#privacy">запоминание миниатюр</a>.</p>
       </details>
       <details>
-        <summary>Как закрыть одно окно?</summary>
-        <p>Наведите указатель на миниатюру и нажмите красный крестик. StageLeft нажмёт штатную кнопку закрытия, если она доступна. Подтверждение сохранения остаётся за вами.</p>
+        <summary>Как закрыть одно окно из нескольких?</summary>
+        <p>Наведите указатель на миниатюру и нажмите красный крестик. Он работает как кнопка закрытия в самом окне. Если остались несохранённые изменения, программа по-прежнему может предложить их сохранить.</p>
       </details>
       <details>
         <summary>Где хранятся снимки?</summary>
-        <p>Миниатюры хранятся только в оперативной памяти. Включите «Запоминать миниатюры», чтобы сохранить чёткий снимок при переходе в окно. «Подготовить при запуске» делает по одному снимку каждого доступного окна. Обе функции учитывают исключения и по умолчанию выключены.</p>
-        <p>StageLeft удаляет сохранённые снимки при закрытии окна, паузе, блокировке Mac или отзыве доступа. Приложение не записывает звук и не отправляет снимки на сервер.</p>
+        <p>Только в оперативной памяти Mac. «Запоминать миниатюры» делает снимок при переходе в окно. «Подготовить при запуске» снимает каждое доступное окно один раз при старте StageLeft. Обе настройки по умолчанию выключены и учитывают список исключений.</p>
+        <p>Снимок удаляется, если закрыть окно, приостановить StageLeft, заблокировать Mac или отозвать доступ. StageLeft не записывает звук и никуда не отправляет снимки.</p>
       </details>
       <details>
-        <summary>Как выбрать окно другой программы?</summary>
-        <p>В разделе «Клавиатура» выберите ⌥Tab или ⌘Tab. Удерживая ⌥ или ⌘, нажмите ↓ и выберите окно стрелками. Отпустите ⌥ или ⌘ для перехода.</p>
+        <summary>Как с клавиатуры выбрать окно другой программы?</summary>
+        <p>В разделе «Клавиатура» выберите ⌥Tab или ⌘Tab. Выделите программу и, не отпуская ⌥ или ⌘, нажмите ↓. Выберите окно стрелками и отпустите ⌥ или ⌘.</p>
         <p><img src="assets/switch-apps.png" alt="В StageLeft выбран Finder. Из трёх окон выделено второе." width="1544" height="736" loading="lazy"></p>
       </details>
       <details>
-        <summary>Что будет с ⌘ Tab?</summary>
-        <p>Сочетание ⌘Tab остаётся у macOS, пока вы не выберете его в StageLeft. Чтобы вернуть системный переключатель, приостановите StageLeft или закройте приложение.</p>
+        <summary>Как вернуть стандартный ⌘Tab?</summary>
+        <p>Выберите ⌥Tab в настройках StageLeft. Системный переключатель также работает, пока StageLeft на паузе или закрыт.</p>
       </details>
       <details>
         <summary>Как узнать о новой версии?</summary>
-        <p>В разделе «Настройки → Обновления» проверьте версию вручную или включите ежедневную проверку. О новой версии сообщит точка у значка в строке меню. Скачивание и установка вручную.</p>
+        <p>В разделе «Настройки → Обновления» включите ежедневную проверку или проверьте сейчас. Когда выйдет новая версия, у значка StageLeft в строке меню появится точка. Скачайте и установите обновление вручную.</p>
       </details>
     </div>
   </section>
@@ -218,7 +281,7 @@
       <span class="sibling-copy">
         <span class="eyebrow">Ещё от rayout</span>
         <strong>Apsio</strong>
-        <span>Соберите приложения и сайты в одной сетке. Разложите по папкам, оставьте нужное под рукой.</span>
+        <span>Лаунчер для Mac. Соберите приложения, ссылки и виджеты на одной странице и сохраните разные раскладки для работы и дома.</span>
       </span>
       <span class="visit">Открыть Apsio <svg class="icon" aria-hidden="true"><use href="#external"/></svg></span>
     </a>
@@ -231,7 +294,7 @@
       <span class="sibling-copy">
         <span class="eyebrow">Ещё от rayout</span>
         <strong>StageTerm</strong>
-        <span>Вызовите терминал поверх любого окна. Вкладки, панели и история команд останутся в своём проекте.</span>
+        <span>Выезжающий терминал для macOS и Linux. Запускайте проект с готовой раскладкой вкладок и следите за командами, пока панель скрыта.</span>
       </span>
       <span class="visit">Открыть StageTerm <svg class="icon" aria-hidden="true"><use href="#external"/></svg></span>
     </a>
@@ -240,6 +303,7 @@
 <footer class="wrap">
   <a class="brand" href="#top" aria-label="StageLeft, в начало"><img src="../assets/stageleft.png" width="50" height="50" alt="">StageLeft</a>
   <nav aria-label="Полезные ссылки">
+    <a class="mobile-repo" href="https://github.com/rayout/stageleft">GitHub <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
     <a href="https://github.com/rayout/stageleft/releases/tag/v0.3.6">Что нового <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
     <a href="https://github.com/rayout/stageleft/issues">Сообщить об ошибке <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
   </nav>
@@ -254,7 +318,7 @@
     <button type="button" data-at="18.9" aria-controls="film">Закрытие</button>
     <button type="button" data-at="22" data-until="28" aria-controls="film">Виды</button>
   </div>
-  <p id="description" hidden>Музыка без речи. В приложении «Просмотр» открыты три документа. Указатель задерживается на миниатюре Киото и снимок появляется на приглушённом фоне. После щелчка открывается Киото. Клавиши ⌘ и гравис возвращают свёрнутое окно с Лофотенами. Крестик закрывает одно окно. В конце показаны пять видов панели.</p>
+  <p id="description" hidden>Ролик с музыкой, без слов. В «Просмотре» открыты три снимка. Указатель задерживается на миниатюре Киото. Изображение увеличивается на тёмном фоне, а по щелчку открывается окно. Сочетание ⌘ и клавиши слева от 1 возвращает свёрнутое окно с Лофотенами. Щелчок по крестику закрывает одно окно. В конце видны все пять вариантов панели.</p>
   <p id="playback-error" role="status" hidden>Видео не открывается? <a href="assets/stageleft-film.mp4" download>Скачать MP4</a></p>
 </dialog>
 <dialog id="viewer" aria-label="Просмотр снимка">

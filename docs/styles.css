@@ -455,3 +455,188 @@ html:lang(ru) h1 { font-size: clamp(52px, 5.24vw, 80px) }
   .chapters { flex-wrap: wrap }
   .chapters button { font-size: .68rem }
 }
+
+/* Feature summaries and the full guide */
+header .feature-link, .feature-overview a, .guide-page .guide-sections a:not(.cta) { color: var(--lime) }
+.feature-overview { border-top: 1px solid var(--line); padding-block: clamp(42px, 5.2vw, 78px) }
+.feature-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap }
+.feature-heading h2 { display: flex; align-items: center; margin: 0 }
+.feature-heading a, .guide-end a { gap: .55em }
+.feature-overview a:hover, .guide-page .guide-sections a:not(.cta):hover { text-decoration: underline; text-underline-offset: .22em }
+.highlights { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(22px, 4vw, 64px); margin-top: 30px }
+.highlights h3 { font-size: clamp(1.3rem, 1.8vw, 1.65rem); line-height: 1.2; text-wrap: balance }
+.highlights h3 a { color: inherit }
+.highlights p { margin-top: .75em; text-wrap: pretty; line-height: 1.55 }
+.highlights code, .guide-body code { font: .9em/1.4 "SF Mono", ui-monospace, Menlo, monospace; color: var(--text); overflow-wrap: anywhere }
+.guide-page { background: radial-gradient(ellipse 52% 450px at 85% 0, #242722, transparent), var(--bg) }
+.guide-heading { padding-block: clamp(46px, 6vw, 88px); border-bottom: 1px solid var(--line) }
+html .guide-heading h1 { font-size: clamp(50px, 6.7vw, 94px); white-space: normal; line-height: 1.06; margin: 20px 0 22px; text-align: left }
+html .guide-heading .lead { max-width: 62ch; margin: 0; text-align: left }
+.guide-body { display: grid; grid-template-columns: minmax(212px, 25%) minmax(0, 1fr); align-items: start; gap: 7%; padding-block: clamp(42px, 5vw, 74px) }
+.guide-body #contents { position: sticky; top: 24px; scroll-margin-top: 24px; max-height: calc(100vh - 48px); overflow-y: auto }
+#contents nav { display: grid; gap: 0; align-items: stretch; grid-template-columns: minmax(0, 1fr) }
+.guide-page #contents nav a { border-bottom: 1px solid var(--line); color: var(--muted); line-height: 1.32; padding: 10px 0; min-height: 44px; text-wrap: pretty }
+.guide-page #contents nav a:hover, .guide-page #contents nav [aria-current] { color: var(--lime) }
+.guide-sections { max-width: 875px }
+.guide-sections section { scroll-margin-top: 36px }
+.guide-sections section + section { padding-top: clamp(34px, 4.3vw, 62px); margin-top: clamp(38px, 4.3vw, 62px); border-top: 1px solid var(--line); scroll-margin-top: 0 }
+.guide-sections h2 { font-size: clamp(2.15rem, 3.35vw, 3.3rem); margin: 0 0 .45em; line-height: 1.09; letter-spacing: -.042em; text-wrap: balance }
+.guide-sections section > p { font-size: clamp(1.075rem, 1.37vw, 1.22rem); max-width: 60ch; color: #d6d5dc; text-wrap: pretty }
+.guide-sections kbd { font-size: .85em; white-space: nowrap }
+.illustration { margin: 28px 0 34px }
+.illustration a { display: block; cursor: zoom-in; border-radius: 16px }
+.illustration img { width: 100%; border-radius: inherit; border: 1px solid var(--line) }
+.illustration figcaption { color: var(--muted); font-size: .9rem; line-height: 1.5; margin-top: 12px; text-align: left; text-wrap: pretty }
+.guide-notes { display: grid; gap: 0; margin-top: 24px }
+.guide-notes > div { display: grid; grid-template-columns: minmax(126px, 26%) 1fr; gap: 5%; padding: 19px 0; border-top: 1px solid #ffffff14 }
+.guide-notes dt { color: var(--text); font-weight: 570; line-height: 1.38; letter-spacing: -.018em; text-wrap: pretty }
+.guide-notes dd { display: block; font-size: 1rem; color: var(--muted); line-height: 1.58; text-wrap: pretty; min-width: 0; overflow-wrap: anywhere }
+.guide-notes a { text-decoration: underline; text-underline-offset: .19em }
+.to-contents { display: none }
+.guide-end { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 26px; border-top: 1px solid var(--line); margin-top: 28px; padding-top: 42px }
+@media (max-width: 965px) {
+  .guide-body { grid-template-columns: minmax(178px, 26%) minmax(0, 1fr); gap: 5% }
+  .guide-notes > div { grid-template-columns: minmax(0, 1fr); gap: 6px }
+}
+@media (max-width: 815px) {
+  header .shortcuts-link { display: none }
+  .highlights { grid-template-columns: 1fr; gap: 24px }
+  .highlights p { margin-top: .4em; max-width: 62ch }
+  .guide-heading { padding-block: 34px }
+  .guide-body { display: block; padding-block: 0 42px }
+  .guide-body #contents { position: static; max-height: none; overflow: visible; margin-block: 12px 46px }
+  #contents nav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px }
+  .to-contents { display: inline-flex; min-height: 42px; align-items: center; font-size: .9rem }
+}
+@media (max-width: 680px) {
+  header nav > a[href="#faq"] { display: none }
+}
+@media (max-width: 555px) {
+  .feature-heading { gap: 8px }
+  .highlights { margin-top: 22px }
+  html .guide-heading h1 { font-size: clamp(36px, 11vw, 52px); margin-block: 16px }
+  html .guide-heading .lead { font-size: 1rem }
+  .guide-page #contents nav a { font-size: .9rem }
+  .guide-sections h2 { font-size: clamp(1.84rem, 7.7vw, 2.45rem) }
+  .guide-sections section > p { font-size: 1.05rem }
+  .illustration { margin-block: 20px }
+  .illustration a { border-radius: 10px }
+  .guide-end .cta { padding-inline: 20px; font-size: 1rem }
+}
+
+/* The screenshot remains available if the browser cannot play the example. */
+[data-showcase] [hidden] { display: none !important }
+.feature-overview .highlights {
+  margin-top: clamp(32px, 4vw, 56px); padding-top: clamp(24px, 3.2vw, 42px);
+  border-top: 1px solid var(--line);
+}
+.highlights h3 a { color: var(--text) }
+.highlights h3 a:hover { color: var(--lime) }
+.motion-story, .tone-story {
+  display: grid; grid-template-columns: minmax(0, .83fr) minmax(0, 1.37fr);
+  align-items: center; gap: 7%; margin-top: clamp(26px, 3.2vw, 50px);
+}
+.scene-info { padding-bottom: 5%; min-width: 0 }
+.scene-info h3 {
+  font-size: clamp(2rem, 3.7vw, 3.48rem); line-height: 1.04; letter-spacing: -.05em;
+  font-weight: 610; margin: 0 0 .45em; text-wrap: balance;
+}
+.scene-info p { text-wrap: pretty; font-size: 1.08rem; line-height: 1.55; max-width: 42ch }
+.scene-info a { display: inline-block; margin-top: 1.2em; font-weight: 550; line-height: 1.4 }
+.scene-info a span { white-space: nowrap }
+.scene-player { min-width: 0 }
+.motion-screen {
+  position: relative; isolation: isolate; overflow: hidden; aspect-ratio: 16 / 9;
+  width: 100%; background: #0a0a0d; box-shadow: 0 18px 40px -28px #000b; border-radius: 18px;
+}
+.motion-screen::after {
+  content: ""; pointer-events: none; position: absolute; inset: 0;
+  border: 1px solid #ffffff24; border-radius: inherit;
+}
+.motion-screen video, .motion-screen .motion-poster {
+  position: absolute; width: 100%; height: 100%; inset: 0; object-fit: cover; border: 0;
+}
+.motion-screen video { pointer-events: none; opacity: 0 }
+.motion-screen.in-motion video { opacity: 1 }
+.motion-screen.in-motion .motion-poster { visibility: hidden }
+.motion-time {
+  position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; transform-origin: left center;
+  background: var(--lime); transform: scaleX(var(--played, 0)); pointer-events: none;
+}
+.motion-toggle {
+  position: absolute; bottom: 12px; right: 12px; display: grid; place-items: center;
+  width: 44px; height: 44px; color: white; border-radius: 50%; border: 1px solid #ffffff40; background: #101015d9;
+}
+.motion-toggle svg { fill: currentColor }
+.motion-toggle:hover { background: var(--lime); color: var(--bg) }
+.motion-toggle:focus-visible { outline-offset: 2px }
+.motion-toggle .pause-icon, .motion-toggle .again-icon,
+[data-state="playing"] .play-icon, [data-state="ended"] .play-icon { display: none }
+[data-state="playing"] .pause-icon, [data-state="ended"] .again-icon { display: inline }
+.motion-error { position: absolute; bottom: 15px; left: 5%; background: #000c; padding: 5px 8px; max-width: 65%; font-size: .88rem }
+.scene-choices {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 4px; margin-top: 12px;
+}
+.scene-choices button {
+  position: relative; min-height: 44px; padding: 9px clamp(8px, 1.1vw, 18px);
+  color: var(--muted); font: 520 .95rem/1.35 var(--font); border-radius: 24px; background: none;
+}
+.scene-choices button:hover { color: var(--text); background: #ffffff0b }
+.scene-choices [aria-pressed="true"] { color: var(--lime); background: #c9f74514 }
+.inline-choices { justify-content: flex-start; gap: 8px; margin-top: 16px }
+.inline-choices button { font-size: .9rem; text-wrap: pretty; padding: 8px 15px; border: 1px solid var(--line); color: var(--text) }
+.inline-choices button:not(.still-toggle)::before { content: ""; display: inline-block; border-block: 5px solid transparent; border-left: 8px solid var(--lime); margin-right: 9px }
+.inline-choices button.still-toggle { color: var(--muted); border-color: transparent; padding-inline: 5px }
+.example-frame { display: grid; position: relative; align-items: center }
+.example-frame > a, .example-frame .motion-screen { grid-area: 1 / 1 }
+.example-frame .motion-screen { max-width: 100%; border-radius: 16px }
+.guide-page .guide-sections { min-width: 0 }
+.guide-page .illustration .motion-poster { border-radius: 0 }
+.guide-heading h1 { word-spacing: .04em }
+@media (max-width: 1020px) {
+  .motion-story, .tone-story { gap: 4% }
+  .scene-choices button { padding-inline: 10px; font-size: .9rem }
+}
+@media (max-width: 815px) {
+  .motion-story, .tone-story { grid-template-columns: minmax(0, 1fr); gap: 22px }
+  .scene-info { padding-bottom: 0 }
+  .scene-info p { max-width: 58ch }
+  .scene-info a { margin-top: .8em }
+  .scene-info h3 { font-size: clamp(1.86rem, 5vw, 2.45rem) }
+  .scene-choices button { padding-inline: 12px }
+}
+@media (max-width: 555px) {
+  .motion-toggle { right: 8px; bottom: 8px; width: 40px; height: 40px }
+  .scene-choices { margin-top: 8px; gap: 3px }
+  .scene-choices button { padding-inline: 9px; font-size: .87rem }
+  .scene-info p, .scene-info a { font-size: 1rem }
+  .motion-screen, .example-frame .motion-screen { border-radius: 12px }
+  .inline-choices { margin-top: 12px; gap: 7px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .motion-screen video { transition: opacity .16s ease }
+  .scene-choices button { transition: background-color .18s ease, color .18s ease }
+}
+
+.short-feature, footer .mobile-repo { display: none }
+.motion-story .scene-info { display: grid }
+.motion-story .scene-copy { grid-area: 1 / 1; align-self: center }
+.motion-story .scene-copy[hidden] { display: block !important; visibility: hidden }
+@media (max-width: 680px) {
+  body:not(.guide-page) header nav .repo { display: none }
+  footer .mobile-repo { display: inline-flex }
+  footer nav { flex-wrap: wrap; justify-content: center }
+  body:not(.guide-page) header nav > a.feature-link { display: inline-flex; min-height: 42px }
+}
+@media (max-width: 555px) {
+  .feature-link span:first-child { display: none }
+  .short-feature { display: inline }
+  .motion-story .scene-choices { flex-wrap: nowrap; gap: 0 }
+  .motion-story .scene-choices button { flex: 1 1 auto; padding-inline: 4px; font-size: clamp(.78rem, 3.65vw, .92rem) }
+  .scene-info p { line-height: 1.48 }
+}
+@media (max-width: 420px) {
+  body:not(.guide-page) header nav { gap: 9px }
+  body:not(.guide-page) header nav > a.feature-link { font-size: .85rem }
+}
